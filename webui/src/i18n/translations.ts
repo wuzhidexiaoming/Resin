@@ -763,6 +763,90 @@ Note: Once enabled, requests without authentication information are rejected ins
   "总请求": "Total requests",
   "最近错误：{{message}}": "Recent error: {{message}}",
   "配置已更新（{{count}} 项变更）": "Config updated ({{count}} changes)",
+  "专属平台": "Pinned Platform",
+  "单节点专属平台": "Single-Node Platform",
+  "单节点专属": "Single-Node",
+  "普通平台": "Regular Platforms",
+  "已失效": "Orphaned",
+  "暂不可用": "Unavailable",
+  "专属 · 已失效": "Pinned · Orphaned",
+  "专属 · 暂不可用": "Pinned · Unavailable",
+  "建平台": "Pin",
+  "创建专属平台": "Create Single-Node Platform",
+  "批量创建专属平台": "Batch Create Pinned Platforms",
+  "单节点专属平台操作栏": "Single-Node Platform Toolbar",
+  "平台分类筛选": "Platform Category Filter",
+  "平台批量操作栏": "Platform Batch Actions Toolbar",
+  "名称加地区前缀": "Region Prefix",
+  "复制格式": "Copy Format",
+  "仅平台名": "Name Only",
+  "复制代理": "Copy Proxy",
+  "查看平台": "Open Platform",
+  "清空选择": "Clear Selection",
+  "停止": "Stop",
+  "全选当前页可创建节点": "Select all creatable nodes on this page",
+  "选择节点 {{name}}": "Select node {{name}}",
+  "该节点已有专属平台": "This node already has a single-node platform",
+  "节点缺少可用标签": "Node has no eligible tags",
+  "打开平台 {{name}} 详情": "Open platform {{name}} details",
+  "复制 {{name}} 代理": "Copy proxy for {{name}}",
+  "为该节点创建单节点专属平台": "Create a single-node platform for this node",
+  "发现 {{count}} 个失效专属平台 · 去清理": "{{count}} orphaned single-node platforms · Clean up",
+  "已选 {{selected}} / 当前页可建 {{creatable}} 个": "Selected {{selected}} / {{creatable}} creatable on page",
+  "正在创建 {{done}} / {{total}}…": "Creating {{done}} / {{total}}...",
+  "正在停止… 已完成 {{done}} / {{total}}": "Stopping... completed {{done}} / {{total}}",
+  "专属平台 {{name}} 创建成功": "Single-node platform {{name}} created",
+  "已复制 {{name}}": "Copied {{name}}",
+  "复制失败，请检查浏览器剪贴板权限": "Copy failed, please check browser clipboard permissions",
+  "确认为选中的 {{count}} 个节点批量创建单节点专属平台？创建后默认禁用请求失败熔断。":
+    "Create single-node platforms for {{count}} selected nodes? Passive circuit breaker will be disabled by default.",
+  "批量创建已停止：成功 {{succeeded}} 个，失败 {{failed}} 个":
+    "Batch creation stopped: {{succeeded}} succeeded, {{failed}} failed",
+  "批量创建完成：成功 {{succeeded}} 个，失败 {{failed}} 个（可查看行内错误提示）":
+    "Batch creation finished: {{succeeded}} succeeded, {{failed}} failed (see inline row errors)",
+  "已批量创建 {{succeeded}} 个专属平台": "Created {{succeeded}} single-node platforms",
+  "已映射专属平台：{{name}}": "Pinned to platform: {{name}}",
+  "创建一个只固定映射到当前节点的专属平台（默认禁用请求失败熔断）。":
+    "Create a dedicated platform pinned exclusively to this node (passive circuit breaker disabled by default).",
+  "节点缺少完整订阅标签，无法创建专属平台":
+    "Node has no full subscription tag and cannot be pinned",
+  "节点标签未能在节点池中唯一命中，请刷新后重试":
+    "Node tag did not uniquely match this node in the pool; refresh and retry",
+  "短码名称冲突，请刷新平台列表后重试":
+    "Short-code name conflict; refresh the platform list and retry",
+  "搜索平台名、原节点标签或 IP": "Search platform name, target node tag, or IP",
+  "当前筛选 {{filtered}} 个": "{{filtered}} matched",
+  "已选 {{selected}} 个平台": "{{selected}} platforms selected",
+  "正在删除 {{done}} / {{total}}…": "Deleting {{done}} / {{total}}...",
+  "正在停止… 已处理 {{done}} / {{total}}": "Stopping... processed {{done}} / {{total}}",
+  "全选当前筛选": "Select Filtered",
+  "一键全选全部失效": "Select All Orphaned",
+  "跨页选中所有原节点已下线或改名的失效专属平台":
+    "Select all orphaned single-node platforms across all pages",
+  "批量删除": "Batch Delete",
+  "原节点已从订阅下线或改名，不再匹配节点池中的任何节点":
+    "Target node was removed or renamed in subscription and matches no node in the pool",
+  "目标节点仍在节点池中且标签未变，但当前可用路由数为 0":
+    "Target node still exists with unchanged tag, but currently has 0 routable nodes",
+  "节点池全量数据加载失败，暂无法判定失效状态，请刷新重试。":
+    "Failed to load full node pool; cannot evaluate orphaned status. Refresh to retry.",
+  "正在比对全量节点池以精准识别失效平台...":
+    "Cross-checking full node pool to identify orphaned platforms...",
+  "当前没有失效的单节点专属平台": "No orphaned single-node platforms",
+  "选择平台 {{name}}": "Select platform {{name}}",
+  "原因": "Reason",
+  "原节点已下线或改名": "Target node removed or renamed",
+  "地区": "Region",
+  "被动熔断": "Passive CB",
+  "确认删除选中的 {{count}} 个失效专属平台？此操作不可撤销。":
+    "Delete {{count}} selected orphaned single-node platforms? This cannot be undone.",
+  "确认删除选中的 {{count}} 个平台？（其中 {{active}} 个并非失效专属平台）此操作不可撤销。":
+    "Delete {{count}} selected platforms? ({{active}} of them are NOT orphaned single-node platforms.) This cannot be undone.",
+  "批量删除已停止：已删除 {{deleted}} 个，失败 {{failed}} 个":
+    "Batch deletion stopped: {{deleted}} deleted, {{failed}} failed",
+  "批量删除完成：已删除 {{deleted}} 个，失败 {{failed}} 个":
+    "Batch deletion finished: {{deleted}} deleted, {{failed}} failed",
+  "已批量删除 {{deleted}} 个平台": "Deleted {{deleted}} platforms",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {

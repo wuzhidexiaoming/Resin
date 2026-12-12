@@ -48,6 +48,14 @@ export type PlatformUpdateInput = {
   passive_circuit_breaker_disabled?: boolean;
 };
 
+export type PlatformPreviewFilterInput = {
+  platform_id?: string;
+  platform_spec?: {
+    regex_filters: string[];
+    region_filters: string[];
+  };
+};
+
 export type PlatformLease = {
   platform_id: string;
   account: string;

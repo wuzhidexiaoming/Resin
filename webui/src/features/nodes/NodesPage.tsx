@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { AlertTriangle, Eraser, Globe, RefreshCw, Sparkles, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, Copy, Eraser, Globe, Plus, RefreshCw, Sparkles, Square, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { DataTable } from "../../components/ui/DataTable";
@@ -10,6 +10,7 @@ import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
 import { Select } from "../../components/ui/Select";
+import { Switch } from "../../components/ui/Switch";
 import { ToastContainer } from "../../components/ui/Toast";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
@@ -17,8 +18,26 @@ import { formatApiErrorMessage } from "../../lib/error-message";
 import { readPageSize, savePageSize } from "../../lib/page-size";
 import { formatDateTime, formatRelativeTime } from "../../lib/time";
 import { listPlatforms } from "../platforms/api";
+import {
+  ALL_NODES_INDEX_QUERY_KEY,
+  ALL_PLATFORMS_QUERY_KEY,
+  SINGLE_NODE_BATCH_CONCURRENCY,
+  SingleNodeCreationError,
+  buildSingleNodeIndex,
+  buildSingleNodeProxyString,
+  collectCandidateTags,
+  copyTextToClipboard,
+  createSingleNodePlatformForNode,
+  readStoredCopyFormat,
+  readStoredRegionPrefix,
+  runConcurrentBatch,
+  saveStoredCopyFormat,
+  saveStoredRegionPrefix,
+  type ProxyCopyFormat,
+} from "../platforms/singleNodePlatform";
 import type { Platform } from "../platforms/types";
 import { listSubscriptions } from "../subscriptions/api";
+import { getEnvConfig } from "../systemConfig/api";
 import { getNode, listNodes, probeEgress, probeLatency } from "./api";
 import type { NodeSummary } from "./types";
 import { getAllRegions, getRegionName } from "./regions";
@@ -276,16 +295,36 @@ export function NodesPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingEgressHashes, setPendingEgressHashes] = useState<Set<string>>(() => new Set());
   const [pendingLatencyHashes, setPendingLatencyHashes] = useState<Set<string>>(() => new Set());
+  const [selectedHashes, setSelectedHashes] = useState<Set<string>>(() => new Set());
+  const [useRegionPrefix, setUseRegionPrefix] = useState<boolean>(() => readStoredRegionPrefix());
+  const [copyFormat, setCopyFormat] = useState<ProxyCopyFormat>(() => readStoredCopyFormat());
+  const [creatingHashes, setCreatingHashes] = useState<Set<string>>(() => new Set());
+  const [rowCreateErrors, setRowCreateErrors] = useState<Record<string, string>>({});
+  const [copiedPlatformId, setCopiedPlatformId] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; stopping: boolean } | null>(null);
   const { toasts, showToast, dismissToast } = useToast();
   const pendingEgressHashesRef = useRef<Set<string>>(new Set());
   const pendingLatencyHashesRef = useRef<Set<string>>(new Set());
+  const creatingHashesRef = useRef<Set<string>>(new Set());
+  const batchStopRef = useRef(false);
+  const batchAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const headerCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   const queryClient = useQueryClient();
 
   const allRegions = useMemo(() => getAllRegions(), [locale]);
 
+  const envQuery = useQuery({
+    queryKey: ["system-env-config"],
+    queryFn: getEnvConfig,
+    staleTime: 60_000,
+  });
+  const proxyTokenSet = envQuery.data?.proxy_token_set ?? true;
+  const resinPort = envQuery.data?.resin_port ?? 2260;
+
   const platformsQuery = useQuery({
-    queryKey: ["platforms", "all"],
+    queryKey: ALL_PLATFORMS_QUERY_KEY,
     queryFn: async () => {
       const data = await listPlatforms({
         limit: 100000,
@@ -293,9 +332,21 @@ export function NodesPage() {
       });
       return data.items;
     },
-    staleTime: 60_000,
+    staleTime: 30_000,
+    refetchInterval: 30_000,
   });
   const platforms = platformsQuery.data ?? EMPTY_PLATFORMS;
+
+  const allNodesQuery = useQuery({
+    queryKey: ALL_NODES_INDEX_QUERY_KEY,
+    queryFn: () =>
+      listNodes({
+        limit: 100000,
+        offset: 0,
+      }),
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  });
 
   const subscriptionsQuery = useQuery({
     queryKey: ["subscriptions", "all"],
@@ -333,6 +384,54 @@ export function NodesPage() {
     unique_healthy_egress_ips: 0,
   };
   const nodes = nodesPage.items;
+
+  const allNodesComplete = Boolean(
+    allNodesQuery.isSuccess && allNodesQuery.data && allNodesQuery.data.items.length >= allNodesQuery.data.total
+  );
+  const indexNodes = useMemo(
+    () => (allNodesComplete && allNodesQuery.data ? allNodesQuery.data.items : nodes),
+    [allNodesComplete, allNodesQuery.data, nodes]
+  );
+  const singleNodeIndex = useMemo(
+    () => buildSingleNodeIndex(platforms, indexNodes),
+    [platforms, indexNodes]
+  );
+  const orphanedCount = allNodesComplete ? singleNodeIndex.orphanedPlatforms.length : 0;
+
+  const creatableNodesOnPage = useMemo(
+    () =>
+      nodes.filter(
+        (node) =>
+          !singleNodeIndex.byNodeHash.has(node.node_hash) &&
+          collectCandidateTags(node).length > 0
+      ),
+    [nodes, singleNodeIndex]
+  );
+
+  const selectedCreatableNodes = useMemo(
+    () => creatableNodesOnPage.filter((node) => selectedHashes.has(node.node_hash)),
+    [creatableNodesOnPage, selectedHashes]
+  );
+
+  const allCreatableSelected =
+    creatableNodesOnPage.length > 0 && selectedCreatableNodes.length === creatableNodesOnPage.length;
+  const someCreatableSelected =
+    selectedCreatableNodes.length > 0 && selectedCreatableNodes.length < creatableNodesOnPage.length;
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) {
+      headerCheckboxRef.current.indeterminate = someCreatableSelected;
+    }
+  }, [someCreatableSelected]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      batchAbortRef.current?.abort();
+    };
+  }, []);
 
   const totalPages = Math.max(1, Math.ceil(nodesPage.total / pageSize));
 
@@ -377,10 +476,253 @@ export function NodesPage() {
   };
 
   const refreshNodes = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["nodes"] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["nodes"] }),
+      queryClient.invalidateQueries({ queryKey: ["platforms"] }),
+    ]);
     if (selectedHash) {
       await queryClient.invalidateQueries({ queryKey: ["node", selectedHash] });
     }
+  };
+
+  const formatSingleNodeError = (error: unknown): string => {
+    if (error instanceof SingleNodeCreationError) {
+      return t(error.message);
+    }
+    return formatApiErrorMessage(error, t);
+  };
+
+  const handleToggleRegionPrefix = (checked: boolean) => {
+    setUseRegionPrefix(checked);
+    saveStoredRegionPrefix(checked);
+  };
+
+  const handleCopyFormatChange = (next: ProxyCopyFormat) => {
+    setCopyFormat(next);
+    saveStoredCopyFormat(next);
+  };
+
+  const handleCopyPlatformProxy = async (platform: Platform) => {
+    const value = buildSingleNodeProxyString({
+      platformName: platform.name,
+      format: copyFormat,
+      proxyTokenSet,
+      fallbackPort: resinPort,
+    });
+    const ok = await copyTextToClipboard(value);
+    if (!ok) {
+      showToast("error", t("复制失败，请检查浏览器剪贴板权限"));
+      return;
+    }
+    setCopiedPlatformId(platform.id);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedPlatformId((prev) => (prev === platform.id ? null : prev));
+    }, 1500);
+    showToast("success", t("已复制 {{name}}", { name: platform.name }));
+  };
+
+  const toggleSelectNode = (hash: string, checked: boolean) => {
+    setSelectedHashes((prev) => {
+      const next = new Set(prev);
+      if (checked) {
+        next.add(hash);
+      } else {
+        next.delete(hash);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllOnPage = (checked: boolean) => {
+    setSelectedHashes((prev) => {
+      const next = new Set(prev);
+      for (const node of creatableNodesOnPage) {
+        if (checked) {
+          next.add(node.node_hash);
+        } else {
+          next.delete(node.node_hash);
+        }
+      }
+      return next;
+    });
+  };
+
+  const clearSelectedNodes = () => {
+    setSelectedHashes(new Set());
+  };
+
+  const markCreating = (hash: string, active: boolean) => {
+    const next = new Set(creatingHashesRef.current);
+    if (active) {
+      next.add(hash);
+    } else {
+      next.delete(hash);
+    }
+    creatingHashesRef.current = next;
+    setCreatingHashes(next);
+  };
+
+  const appendCreatedPlatformToCache = (created: Platform) => {
+    queryClient.setQueryData<Platform[]>(ALL_PLATFORMS_QUERY_KEY, (prev) => {
+      if (!prev) {
+        return [created];
+      }
+      if (prev.some((item) => item.id === created.id)) {
+        return prev;
+      }
+      return [...prev, created];
+    });
+  };
+
+  const handleSingleCreate = async (node: NodeSummary) => {
+    if (batchProgress || creatingHashesRef.current.has(node.node_hash)) {
+      return;
+    }
+    if (singleNodeIndex.byNodeHash.has(node.node_hash)) {
+      return;
+    }
+
+    markCreating(node.node_hash, true);
+    setRowCreateErrors((prev) => {
+      if (!(node.node_hash in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[node.node_hash];
+      return next;
+    });
+
+    const usedNames = new Set(singleNodeIndex.usedNames);
+    try {
+      const created = await createSingleNodePlatformForNode({
+        node,
+        useRegionPrefix,
+        usedNames,
+      });
+      appendCreatedPlatformToCache(created);
+      toggleSelectNode(node.node_hash, false);
+      showToast("success", t("专属平台 {{name}} 创建成功", { name: created.name }));
+      await queryClient.invalidateQueries({ queryKey: ["platforms"] });
+    } catch (error) {
+      const message = formatSingleNodeError(error);
+      setRowCreateErrors((prev) => ({ ...prev, [node.node_hash]: message }));
+      showToast("error", message);
+    } finally {
+      markCreating(node.node_hash, false);
+    }
+  };
+
+  const handleBatchCreate = async () => {
+    if (batchProgress || selectedCreatableNodes.length === 0) {
+      return;
+    }
+    const targets = [...selectedCreatableNodes];
+    const confirmed = window.confirm(
+      t("确认为选中的 {{count}} 个节点批量创建单节点专属平台？创建后默认禁用请求失败熔断。", {
+        count: targets.length,
+      })
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    const abortController = new AbortController();
+    batchAbortRef.current = abortController;
+    batchStopRef.current = false;
+    setBatchProgress({ done: 0, total: targets.length, stopping: false });
+
+    const usedNames = new Set(singleNodeIndex.usedNames);
+    let completed = 0;
+    let succeeded = 0;
+    let failed = 0;
+    const succeededHashes = new Set<string>();
+
+    await runConcurrentBatch(
+      targets,
+      SINGLE_NODE_BATCH_CONCURRENCY,
+      async (node) => {
+        if (batchStopRef.current) {
+          return;
+        }
+        markCreating(node.node_hash, true);
+        try {
+          const created = await createSingleNodePlatformForNode({
+            node,
+            useRegionPrefix,
+            usedNames,
+            signal: abortController.signal,
+          });
+          appendCreatedPlatformToCache(created);
+          succeededHashes.add(node.node_hash);
+          setRowCreateErrors((prev) => {
+            if (!(node.node_hash in prev)) {
+              return prev;
+            }
+            const next = { ...prev };
+            delete next[node.node_hash];
+            return next;
+          });
+          succeeded += 1;
+          completed += 1;
+          setBatchProgress((prev) => (prev ? { ...prev, done: completed } : null));
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          const message = formatSingleNodeError(error);
+          setRowCreateErrors((prev) => ({ ...prev, [node.node_hash]: message }));
+          failed += 1;
+          completed += 1;
+          setBatchProgress((prev) => (prev ? { ...prev, done: completed } : null));
+        } finally {
+          markCreating(node.node_hash, false);
+        }
+      },
+      () => batchStopRef.current
+    );
+
+    if (succeededHashes.size > 0) {
+      setSelectedHashes((prev) => {
+        const next = new Set(prev);
+        for (const hash of succeededHashes) {
+          next.delete(hash);
+        }
+        return next;
+      });
+    }
+
+    const stopped = batchStopRef.current;
+    batchAbortRef.current = null;
+    batchStopRef.current = false;
+    setBatchProgress(null);
+
+    await queryClient.invalidateQueries({ queryKey: ["platforms"] });
+
+    if (stopped) {
+      showToast(
+        failed > 0 ? "error" : "success",
+        t("批量创建已停止：成功 {{succeeded}} 个，失败 {{failed}} 个", { succeeded, failed })
+      );
+    } else if (failed > 0) {
+      showToast(
+        "error",
+        t("批量创建完成：成功 {{succeeded}} 个，失败 {{failed}} 个（可查看行内错误提示）", { succeeded, failed })
+      );
+    } else {
+      showToast("success", t("已批量创建 {{succeeded}} 个专属平台", { succeeded }));
+    }
+  };
+
+  const handleStopBatchCreate = () => {
+    if (!batchProgress || batchStopRef.current) {
+      return;
+    }
+    batchStopRef.current = true;
+    batchAbortRef.current?.abort();
+    setBatchProgress((prev) => (prev ? { ...prev, stopping: true } : null));
   };
 
   const probeEgressMutation = useMutation({
@@ -491,6 +833,7 @@ export function NodesPage() {
       const next = { ...prev, [key]: value };
       setActiveFilters(draftToActiveFilters(next));
       setSelectedNodeHash("");
+      setSelectedHashes(new Set());
       setDrawerOpen(false);
       setPage(0);
       return next;
@@ -501,6 +844,7 @@ export function NodesPage() {
     setDraftFilters(defaultFilterDraft);
     setActiveFilters(draftToActiveFilters(defaultFilterDraft));
     setSelectedNodeHash("");
+    setSelectedHashes(new Set());
     setDrawerOpen(false);
     setPage(0);
   };
@@ -512,18 +856,62 @@ export function NodesPage() {
       setSortBy(target);
       setSortOrder("asc");
     }
+    setSelectedHashes(new Set());
     setPage(0);
   };
 
   const changePageSize = (next: number) => {
     savePageSize("nodes", next);
     setPageSize(next);
+    setSelectedHashes(new Set());
     setPage(0);
   };
 
   const col = createColumnHelper<NodeSummary>();
 
   const nodeColumns = [
+    col.display({
+      id: "select",
+      header: () => (
+        <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
+          <input
+            ref={headerCheckboxRef}
+            type="checkbox"
+            className="single-node-checkbox"
+            checked={allCreatableSelected}
+            disabled={Boolean(batchProgress) || creatableNodesOnPage.length === 0}
+            aria-label={t("全选当前页可创建节点")}
+            title={t("全选当前页可创建节点")}
+            onChange={(event) => toggleSelectAllOnPage(event.target.checked)}
+          />
+        </div>
+      ),
+      cell: (info) => {
+        const node = info.row.original;
+        const alreadyBound = singleNodeIndex.byNodeHash.has(node.node_hash);
+        const hasTags = collectCandidateTags(node).length > 0;
+        const disabled = Boolean(batchProgress) || alreadyBound || !hasTags;
+        return (
+          <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
+            <input
+              type="checkbox"
+              className="single-node-checkbox"
+              checked={!disabled && selectedHashes.has(node.node_hash)}
+              disabled={disabled}
+              aria-label={t("选择节点 {{name}}", { name: firstTag(node) })}
+              title={
+                alreadyBound
+                  ? t("该节点已有专属平台")
+                  : !hasTags
+                    ? t("节点缺少可用标签")
+                    : t("选择节点 {{name}}", { name: firstTag(node) })
+              }
+              onChange={(event) => toggleSelectNode(node.node_hash, event.target.checked)}
+            />
+          </div>
+        );
+      },
+    }),
     col.accessor((row) => firstTag(row), {
       id: "tag",
       header: () => (
@@ -643,6 +1031,70 @@ export function NodesPage() {
       },
     }),
     col.display({
+      id: "single_node_platform",
+      header: t("专属平台"),
+      cell: (info) => {
+        const node = info.row.original;
+        const boundPlatforms = singleNodeIndex.byNodeHash.get(node.node_hash) ?? [];
+        const primaryPlatform = boundPlatforms[0] ?? null;
+        const isCreating = creatingHashes.has(node.node_hash);
+        const createError = rowCreateErrors[node.node_hash];
+        const hasTags = collectCandidateTags(node).length > 0;
+
+        return (
+          <div className="nodes-single-platform-cell" onClick={(event) => event.stopPropagation()}>
+            {primaryPlatform ? (
+              <div className="single-node-bound-row">
+                <Link
+                  to={`/platforms/${primaryPlatform.id}`}
+                  className="single-node-platform-link"
+                  title={t("打开平台 {{name}} 详情", { name: primaryPlatform.name })}
+                >
+                  {primaryPlatform.name}
+                </Link>
+                {boundPlatforms.length > 1 ? (
+                  <Badge variant="muted" title={boundPlatforms.map((p) => p.name).join(", ")}>
+                    +{boundPlatforms.length - 1}
+                  </Badge>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="single-node-copy-btn"
+                  aria-label={t("复制 {{name}} 代理", { name: primaryPlatform.name })}
+                  title={t("复制 {{name}} 代理", { name: primaryPlatform.name })}
+                  onClick={() => void handleCopyPlatformProxy(primaryPlatform)}
+                >
+                  {copiedPlatformId === primaryPlatform.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                </Button>
+              </div>
+            ) : hasTags ? (
+              <div className="single-node-create-wrap">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="single-node-create-btn"
+                  disabled={Boolean(batchProgress) || isCreating}
+                  onClick={() => void handleSingleCreate(node)}
+                  title={t("为该节点创建单节点专属平台")}
+                >
+                  <Plus size={13} aria-hidden="true" />
+                  {isCreating ? t("创建中...") : t("建平台")}
+                </Button>
+                {createError ? (
+                  <span className="single-node-inline-error" title={createError}>
+                    {createError}
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <span className="nodes-empty-cell">-</span>
+            )}
+          </div>
+        );
+      },
+    }),
+    col.display({
       id: "actions",
       header: t("操作"),
       cell: (info) => {
@@ -680,6 +1132,13 @@ export function NodesPage() {
           <h2>{t("节点池")}</h2>
           <p className="module-description">{t("快速定位异常节点并进行探测处理。")}</p>
         </div>
+        {orphanedCount > 0 ? (
+          <Link to="/platforms?filter=orphaned" className="single-node-orphan-banner">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <span>{t("发现 {{count}} 个失效专属平台 · 去清理", { count: orphanedCount })}</span>
+            <ArrowRight size={14} aria-hidden="true" />
+          </Link>
+        ) : null}
       </header>
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
@@ -816,6 +1275,77 @@ export function NodesPage() {
       </Card>
 
       <Card className="nodes-table-card platform-cards-container subscriptions-table-card">
+        <div className="single-node-toolbar" role="toolbar" aria-label={t("单节点专属平台操作栏")}>
+          <div className="single-node-toolbar-group">
+            <span className="single-node-selection-meta" role="status">
+              {batchProgress
+                ? batchProgress.stopping
+                  ? t("正在停止… 已完成 {{done}} / {{total}}", {
+                      done: batchProgress.done,
+                      total: batchProgress.total,
+                    })
+                  : t("正在创建 {{done}} / {{total}}…", {
+                      done: batchProgress.done,
+                      total: batchProgress.total,
+                    })
+                : t("已选 {{selected}} / 当前页可建 {{creatable}} 个", {
+                    selected: selectedCreatableNodes.length,
+                    creatable: creatableNodesOnPage.length,
+                  })}
+            </span>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={Boolean(batchProgress) || selectedCreatableNodes.length === 0}
+              onClick={() => void handleBatchCreate()}
+            >
+              <Plus size={14} aria-hidden="true" />
+              {t("批量创建专属平台")}
+              {selectedCreatableNodes.length > 0 ? ` (${selectedCreatableNodes.length})` : ""}
+            </Button>
+            {selectedCreatableNodes.length > 0 && !batchProgress ? (
+              <Button size="sm" variant="ghost" onClick={clearSelectedNodes}>
+                {t("清空选择")}
+              </Button>
+            ) : null}
+            {batchProgress ? (
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={batchProgress.stopping}
+                onClick={handleStopBatchCreate}
+              >
+                <Square size={12} aria-hidden="true" />
+                {t("停止")}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="single-node-toolbar-group single-node-toolbar-prefs">
+            <label className="single-node-pref-toggle" htmlFor="single-node-region-prefix">
+              <span>{t("名称加地区前缀")}</span>
+              <Switch
+                id="single-node-region-prefix"
+                checked={useRegionPrefix}
+                disabled={Boolean(batchProgress)}
+                onChange={(event) => handleToggleRegionPrefix(event.target.checked)}
+              />
+            </label>
+            <div className="single-node-pref-select">
+              <label htmlFor="single-node-copy-format">{t("复制格式")}</label>
+              <Select
+                id="single-node-copy-format"
+                value={copyFormat}
+                onChange={(event) => handleCopyFormatChange(event.target.value as ProxyCopyFormat)}
+              >
+                <option value="http">{t("HTTP 正向代理")}</option>
+                <option value="socks5">{t("SOCKS5 代理")}</option>
+                <option value="name">{t("仅平台名")}</option>
+              </Select>
+            </div>
+          </div>
+        </div>
+
         {nodesQuery.isLoading ? <p className="muted">{t("正在加载节点数据...")}</p> : null}
 
         {nodesQuery.isError ? (
@@ -847,7 +1377,10 @@ export function NodesPage() {
           totalItems={nodesPage.total}
           pageSize={pageSize}
           pageSizeOptions={PAGE_SIZE_OPTIONS}
-          onPageChange={setPage}
+          onPageChange={(nextPage) => {
+            setSelectedHashes(new Set());
+            setPage(nextPage);
+          }}
           onPageSizeChange={changePageSize}
         />
       </Card>
@@ -979,6 +1512,52 @@ export function NodesPage() {
                   <h4>{t("运维操作")}</h4>
                 </div>
                 <div className="platform-ops-list">
+                  <div className="platform-op-item">
+                    <div className="platform-op-copy">
+                      <h5>{t("单节点专属平台")}</h5>
+                      <p className="platform-op-hint">
+                        {(() => {
+                          const bound = singleNodeIndex.byNodeHash.get(detailNode.node_hash)?.[0] ?? null;
+                          return bound
+                            ? t("已映射专属平台：{{name}}", { name: bound.name })
+                            : t("创建一个只固定映射到当前节点的专属平台（默认禁用请求失败熔断）。");
+                        })()}
+                      </p>
+                    </div>
+                    {(() => {
+                      const bound = singleNodeIndex.byNodeHash.get(detailNode.node_hash)?.[0] ?? null;
+                      if (bound) {
+                        return (
+                          <div className="single-node-drawer-actions">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => void handleCopyPlatformProxy(bound)}
+                            >
+                              {copiedPlatformId === bound.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                              {copiedPlatformId === bound.id ? t("已复制") : t("复制代理")}
+                            </Button>
+                            <Link to={`/platforms/${bound.id}`} className="btn btn-secondary btn-sm">
+                              {t("查看平台")}
+                            </Link>
+                          </div>
+                        );
+                      }
+                      return (
+                        <Button
+                          variant="secondary"
+                          onClick={() => void handleSingleCreate(detailNode)}
+                          disabled={
+                            Boolean(batchProgress) ||
+                            creatingHashes.has(detailNode.node_hash) ||
+                            collectCandidateTags(detailNode).length === 0
+                          }
+                        >
+                          {creatingHashes.has(detailNode.node_hash) ? t("创建中...") : t("创建专属平台")}
+                        </Button>
+                      );
+                    })()}
+                  </div>
                   <div className="platform-op-item">
                     <div className="platform-op-copy">
                       <h5>{t("出口探测")}</h5>

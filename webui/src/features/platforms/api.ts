@@ -1,10 +1,12 @@
 import { apiRequest } from "../../lib/api-client";
+import type { NodeSummary } from "../nodes/types";
 import type {
   ListPlatformLeasesInput,
   PageResponse,
   Platform,
   PlatformCreateInput,
   PlatformLease,
+  PlatformPreviewFilterInput,
   PlatformUpdateInput,
 } from "./types";
 
@@ -102,10 +104,11 @@ export async function getPlatform(id: string): Promise<Platform> {
   return normalizePlatform(data);
 }
 
-export async function createPlatform(input: PlatformCreateInput): Promise<Platform> {
+export async function createPlatform(input: PlatformCreateInput, signal?: AbortSignal): Promise<Platform> {
   const data = await apiRequest<ApiPlatform>(basePath, {
     method: "POST",
     body: input,
+    signal,
   });
   return normalizePlatform(data);
 }
@@ -118,9 +121,38 @@ export async function updatePlatform(id: string, input: PlatformUpdateInput): Pr
   return normalizePlatform(data);
 }
 
-export async function deletePlatform(id: string): Promise<void> {
+export async function deletePlatform(id: string, signal?: AbortSignal): Promise<void> {
   await apiRequest<void>(`${basePath}/${id}`, {
     method: "DELETE",
+    signal,
+  });
+}
+
+export async function previewPlatformFilter(
+  input: PlatformPreviewFilterInput,
+  options: { limit?: number; offset?: number; signal?: AbortSignal } = {}
+): Promise<PageResponse<NodeSummary>> {
+  const query = new URLSearchParams({
+    limit: String(options.limit ?? 50),
+    offset: String(options.offset ?? 0),
+  });
+  const url = `${basePath}/preview-filter?${query.toString()}`;
+  if (input.platform_id !== undefined) {
+    return apiRequest<PageResponse<NodeSummary>>(url, {
+      method: "POST",
+      body: { platform_id: input.platform_id },
+      signal: options.signal,
+    });
+  }
+  return apiRequest<PageResponse<NodeSummary>>(url, {
+    method: "POST",
+    body: {
+      platform_spec: {
+        regex_filters: input.platform_spec?.regex_filters ?? [],
+        region_filters: input.platform_spec?.region_filters ?? [],
+      },
+    },
+    signal: options.signal,
   });
 }
 
