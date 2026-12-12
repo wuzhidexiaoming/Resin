@@ -9,6 +9,7 @@ export const ALL_NODES_INDEX_QUERY_KEY = ["nodes", "all-for-single-node-index"] 
 export const SINGLE_NODE_BATCH_CONCURRENCY = 5;
 
 export const PROXY_TOKEN_STORAGE_KEY = "resin_proxy_token";
+export const PUBLIC_PROXY_HOST_STORAGE_KEY = "resin_public_proxy_host";
 export const REGION_PREFIX_STORAGE_KEY = "resin_single_node_region_prefix";
 export const COPY_FORMAT_STORAGE_KEY = "resin_single_node_copy_format";
 
@@ -115,6 +116,33 @@ export function readStoredProxyToken(): string {
     return window.localStorage.getItem(PROXY_TOKEN_STORAGE_KEY) ?? "";
   } catch {
     return "";
+  }
+}
+
+export function readStoredProxyHost(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  try {
+    return window.localStorage.getItem(PUBLIC_PROXY_HOST_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveStoredProxyHost(value: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    const trimmed = value.trim();
+    if (trimmed) {
+      window.localStorage.setItem(PUBLIC_PROXY_HOST_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(PUBLIC_PROXY_HOST_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors.
   }
 }
 
@@ -446,6 +474,54 @@ export function resolveCurrentProxyHost(fallbackPort = 2260): string {
     : `127.0.0.1:${expectedPort}`;
 }
 
+export function normalizeProxyHostInput(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) {
+    return "";
+  }
+  if (/^[a-zA-Z][\w+.-]*:\/\//.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.host) {
+        return parsed.host;
+      }
+    } catch {
+      // Fall back to stripping leading scheme and trailing path.
+    }
+  }
+  const stripped = trimmed
+    .replace(/^[a-zA-Z][\w+.-]*:\/\//, "")
+    .replace(/\/.*$/, "")
+    .trim();
+  if (!stripped) {
+    return "";
+  }
+  if (stripped.includes(":") && !stripped.startsWith("[") && stripped.indexOf(":") !== stripped.lastIndexOf(":")) {
+    return `[${stripped}]`;
+  }
+  return stripped;
+}
+
+export function resolveEffectiveProxyHost(
+  options: {
+    envPublicProxyHost?: string | null;
+    overrideHost?: string | null;
+    fallbackPort?: number;
+  } = {}
+): string {
+  const localOverride = normalizeProxyHostInput(
+    options.overrideHost !== undefined ? options.overrideHost : readStoredProxyHost()
+  );
+  if (localOverride) {
+    return localOverride;
+  }
+  const envHost = normalizeProxyHostInput(options.envPublicProxyHost);
+  if (envHost) {
+    return envHost;
+  }
+  return resolveCurrentProxyHost(options.fallbackPort ?? 2260);
+}
+
 function encodeSegment(value: string): string {
   return value === TOKEN_PLACEHOLDER ? value : encodeURIComponent(value);
 }
@@ -454,14 +530,18 @@ export function buildSingleNodeProxyString(params: {
   platformName: string;
   format: ProxyCopyFormat;
   proxyTokenSet: boolean;
+  publicProxyHost?: string | null;
   fallbackPort?: number;
 }): string {
-  const { platformName, format, proxyTokenSet, fallbackPort = 2260 } = params;
+  const { platformName, format, proxyTokenSet, publicProxyHost, fallbackPort = 2260 } = params;
   if (format === "name") {
     return platformName;
   }
 
-  const host = resolveCurrentProxyHost(fallbackPort);
+  const host = resolveEffectiveProxyHost({
+    envPublicProxyHost: publicProxyHost,
+    fallbackPort,
+  });
   const encodedName = encodeSegment(platformName);
   let userInfo = encodedName;
   if (proxyTokenSet) {

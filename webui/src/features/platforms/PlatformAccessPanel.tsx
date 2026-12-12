@@ -5,6 +5,12 @@ import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { useI18n } from "../../i18n";
 import { getEnvConfig } from "../systemConfig/api";
+import {
+  normalizeProxyHostInput,
+  readStoredProxyHost,
+  resolveEffectiveProxyHost,
+  saveStoredProxyHost,
+} from "./singleNodePlatform";
 
 const PROXY_TOKEN_STORAGE_KEY = "resin_proxy_token";
 const TOKEN_PLACEHOLDER = "<token>";
@@ -177,6 +183,7 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
   const { t } = useI18n();
   const [account, setAccount] = useState("");
   const [token, setToken] = useState(loadStoredProxyToken);
+  const [proxyHostOverride, setProxyHostOverride] = useState(readStoredProxyHost);
   const [target, setTarget] = useState("https://api.ipify.org");
 
   const envQuery = useQuery({
@@ -187,13 +194,25 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
 
   const env = envQuery.data;
   const proxyTokenSet = env?.proxy_token_set ?? true;
-  const endpoint = currentProxyEndpoint(env?.resin_port ?? 2260);
-  const host = endpoint.host;
+  const fallbackPort = env?.resin_port ?? 2260;
+  const endpoint = currentProxyEndpoint(fallbackPort);
+  const envPublicProxyHost = normalizeProxyHostInput(env?.public_proxy_host);
+  const forwardHost = resolveEffectiveProxyHost({
+    envPublicProxyHost,
+    overrideHost: proxyHostOverride,
+    fallbackPort,
+  });
+  const reverseHost = endpoint.host;
   const scheme = endpoint.scheme;
 
   const handleTokenChange = (value: string) => {
     setToken(value);
     persistProxyToken(value.trim());
+  };
+
+  const handleProxyHostChange = (value: string) => {
+    setProxyHostOverride(value);
+    saveStoredProxyHost(value);
   };
 
   const urls = useMemo(() => {
@@ -214,19 +233,19 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
     const forwardCredential = forwardToken ? `${identityRaw}:${forwardToken}` : identityRaw;
     const userInfo = forwardToken ? `${identityEnc}:${encodeSegment(forwardToken)}` : identityEnc;
 
-    const httpForward = `http://${userInfo}@${host}`;
-    const socksForward = `socks5h://${userInfo}@${host}`;
+    const httpForward = `http://${userInfo}@${forwardHost}`;
+    const socksForward = `socks5h://${userInfo}@${forwardHost}`;
 
     const reverseTokenSeg = proxyTokenSet ? encodeSegment(tokenRaw || TOKEN_PLACEHOLDER) : "";
     const parsed = parseTarget(target);
     const reverseUrl = parsed
-      ? `${scheme}://${host}/${reverseTokenSeg}/${identityEnc}/${parsed.protocol}/${parsed.rest}`
+      ? `${scheme}://${reverseHost}/${reverseTokenSeg}/${identityEnc}/${parsed.protocol}/${parsed.rest}`
       : "";
 
     const curlForward = [
       "curl",
       "-x",
-      shellQuote(`http://${host}`),
+      shellQuote(`http://${forwardHost}`),
       "-U",
       shellQuote(forwardCredential),
       shellQuote("https://api.ipify.org"),
@@ -234,7 +253,7 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
     const curlReverse = reverseUrl ? `curl ${shellQuote(reverseUrl)}` : "";
 
     return { httpForward, socksForward, reverseUrl, curlForward, curlReverse };
-  }, [platformName, account, token, proxyTokenSet, host, scheme, target]);
+  }, [platformName, account, token, proxyTokenSet, forwardHost, reverseHost, scheme, target]);
 
   const copyLabel = t("复制");
   const copiedLabel = t("已复制");
@@ -291,6 +310,43 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
               {t("尚未填写 token，地址中将以 <token> 占位，请替换为实际值。")}
             </p>
           ) : null}
+        </div>
+
+        <div className="field-group">
+          <label className="field-label field-label-with-info" htmlFor="access-proxy-host">
+            <span>{t("正向代理地址（可选）")}</span>
+            <span
+              className="subscription-info-icon"
+              title={t(
+                "用于正向代理示例与单节点专属平台一键复制。留空默认使用后端 RESIN_PUBLIC_PROXY_HOST，未配置时回退当前访问地址。仅保存在浏览器本地。"
+              )}
+              aria-label={t(
+                "用于正向代理示例与单节点专属平台一键复制。留空默认使用后端 RESIN_PUBLIC_PROXY_HOST，未配置时回退当前访问地址。仅保存在浏览器本地。"
+              )}
+              tabIndex={0}
+            >
+              <Info size={13} />
+            </span>
+          </label>
+          <Input
+            id="access-proxy-host"
+            name="public_proxy_host"
+            placeholder={envPublicProxyHost || reverseHost}
+            value={proxyHostOverride}
+            onChange={(event) => handleProxyHostChange(event.target.value)}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-describedby="access-proxy-host-help"
+          />
+          <p id="access-proxy-host-help" className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+            {proxyHostOverride.trim()
+              ? t("当前使用浏览器本地覆盖地址（同步用于单节点一键复制）。清空可恢复默认。")
+              : envPublicProxyHost
+                ? t("当前默认使用服务端配置 RESIN_PUBLIC_PROXY_HOST：{{host}}", { host: envPublicProxyHost })
+                : t("留空默认使用当前访问地址，可填写公网 IP:端口（如 1.2.3.4:38150）。")}
+          </p>
         </div>
       </div>
 

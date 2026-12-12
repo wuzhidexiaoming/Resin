@@ -1129,6 +1129,13 @@ func TestAPIContract_SystemEnvConfigSnapshot(t *testing.T) {
 		t.Fatalf("env config status: got %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	body := decodeJSONMap(t, rec)
+	if body["public_proxy_host"] != cp.EnvCfg.PublicProxyHost {
+		t.Fatalf(
+			"public_proxy_host: got %v, want %q",
+			body["public_proxy_host"],
+			cp.EnvCfg.PublicProxyHost,
+		)
+	}
 	if body["default_platform_sticky_ttl"] != cp.EnvCfg.DefaultPlatformStickyTTL.String() {
 		t.Fatalf(
 			"default_platform_sticky_ttl: got %v, want %s",

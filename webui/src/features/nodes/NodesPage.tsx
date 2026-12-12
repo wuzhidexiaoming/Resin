@@ -322,6 +322,7 @@ export function NodesPage() {
   });
   const proxyTokenSet = envQuery.data?.proxy_token_set ?? true;
   const resinPort = envQuery.data?.resin_port ?? 2260;
+  const publicProxyHost = envQuery.data?.public_proxy_host ?? "";
 
   const platformsQuery = useQuery({
     queryKey: ALL_PLATFORMS_QUERY_KEY,
@@ -507,6 +508,7 @@ export function NodesPage() {
       platformName: platform.name,
       format: copyFormat,
       proxyTokenSet,
+      publicProxyHost,
       fallbackPort: resinPort,
     });
     const ok = await copyTextToClipboard(value);

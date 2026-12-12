@@ -847,6 +847,17 @@ Note: Once enabled, requests without authentication information are rejected ins
   "批量删除完成：已删除 {{deleted}} 个，失败 {{failed}} 个":
     "Batch deletion finished: {{deleted}} deleted, {{failed}} failed",
   "已批量删除 {{deleted}} 个平台": "Deleted {{deleted}} platforms",
+  "对外正向代理地址": "Public Forward Proxy Host",
+  "未配置（默认使用当前访问地址）": "Not configured (defaults to current access host)",
+  "正向代理地址（可选）": "Forward Proxy Host (Optional)",
+  "用于正向代理示例与单节点专属平台一键复制。留空默认使用后端 RESIN_PUBLIC_PROXY_HOST，未配置时回退当前访问地址。仅保存在浏览器本地。":
+    "Used for forward proxy examples and single-node platform one-click copy. When empty, defaults to backend RESIN_PUBLIC_PROXY_HOST or falls back to the current access host. Stored locally in your browser only.",
+  "当前使用浏览器本地覆盖地址（同步用于单节点一键复制）。清空可恢复默认。":
+    "Using local browser override (shared with single-node one-click copy). Clear to revert to default.",
+  "当前默认使用服务端配置 RESIN_PUBLIC_PROXY_HOST：{{host}}":
+    "Defaulting to server RESIN_PUBLIC_PROXY_HOST: {{host}}",
+  "留空默认使用当前访问地址，可填写公网 IP:端口（如 1.2.3.4:38150）。":
+    "Leave empty to use current access host, or enter public IP:port (e.g. 1.2.3.4:38150).",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {

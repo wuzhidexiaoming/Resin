@@ -756,6 +756,14 @@ export function SystemConfigPage() {
                       <label className="field-label" style={{ margin: 0 }}>{t("统一服务端口")}</label>
                       <Input readOnly disabled value={String(envBaseline.resin_port)} />
                     </div>
+                    <div className="field-group">
+                      <label className="field-label" style={{ margin: 0 }}>{t("对外正向代理地址")}</label>
+                      <Input
+                        readOnly
+                        disabled
+                        value={envBaseline.public_proxy_host || t("未配置（默认使用当前访问地址）")}
+                      />
+                    </div>
                   </div>
                 </section>
 

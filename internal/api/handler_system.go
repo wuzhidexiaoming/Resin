@@ -13,6 +13,7 @@ type systemEnvConfigResponse struct {
 	StateDir                                        string          `json:"state_dir"`
 	LogDir                                          string          `json:"log_dir"`
 	ListenAddress                                   string          `json:"listen_address"`
+	PublicProxyHost                                 string          `json:"public_proxy_host"`
 	ResinPort                                       int             `json:"resin_port"`
 	APIMaxBodyBytes                                 int             `json:"api_max_body_bytes"`
 	MaxLatencyTableEntries                          int             `json:"max_latency_table_entries"`
@@ -112,6 +113,7 @@ func systemEnvConfigSnapshot(envCfg *config.EnvConfig) *systemEnvConfigResponse 
 		StateDir:                              envCfg.StateDir,
 		LogDir:                                envCfg.LogDir,
 		ListenAddress:                         envCfg.ListenAddress,
+		PublicProxyHost:                       envCfg.PublicProxyHost,
 		ResinPort:                             envCfg.ResinPort,
 		APIMaxBodyBytes:                       envCfg.APIMaxBodyBytes,
 		MaxLatencyTableEntries:                envCfg.MaxLatencyTableEntries,

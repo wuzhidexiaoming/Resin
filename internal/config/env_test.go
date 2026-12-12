@@ -101,6 +101,7 @@ func TestLoadEnvConfig_EnvOverrides(t *testing.T) {
 	envs := requiredEnvs()
 	envs["RESIN_CACHE_DIR"] = "/tmp/cache"
 	envs["RESIN_LISTEN_ADDRESS"] = "127.0.0.1"
+	envs["RESIN_PUBLIC_PROXY_HOST"] = "34.84.227.99:38150"
 	envs["RESIN_PORT"] = "8080"
 	envs["RESIN_API_MAX_BODY_BYTES"] = "2097152"
 	envs["RESIN_PROBE_CONCURRENCY"] = "500"
@@ -128,6 +129,7 @@ func TestLoadEnvConfig_EnvOverrides(t *testing.T) {
 	}
 
 	assertEqual(t, "CacheDir", cfg.CacheDir, "/tmp/cache")
+	assertEqual(t, "PublicProxyHost", cfg.PublicProxyHost, "34.84.227.99:38150")
 	assertEqual(t, "ListenAddress", cfg.ListenAddress, "127.0.0.1")
 	assertEqual(t, "ResinPort", cfg.ResinPort, 8080)
 	assertEqual(t, "APIMaxBodyBytes", cfg.APIMaxBodyBytes, 2097152)
@@ -585,6 +587,55 @@ func TestLoadEnvConfig_InvalidProxyTransportSettings(t *testing.T) {
 	}
 	assertContains(t, err.Error(), "RESIN_PROXY_TRANSPORT_IDLE_CONN_TIMEOUT")
 	assertContains(t, err.Error(), "RESIN_PROXY_TRANSPORT_MAX_IDLE_CONNS_PER_HOST")
+}
+
+func TestLoadEnvConfig_PublicProxyHost(t *testing.T) {
+	validCases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "", want: ""},
+		{raw: "34.84.227.99:38150", want: "34.84.227.99:38150"},
+		{raw: "  34.84.227.99  ", want: "34.84.227.99"},
+		{raw: "proxy.example.com:8080", want: "proxy.example.com:8080"},
+		{raw: "proxy.example.com", want: "proxy.example.com"},
+		{raw: "2001:db8::1", want: "[2001:db8::1]"},
+		{raw: "[2001:db8::1]", want: "[2001:db8::1]"},
+		{raw: "[2001:db8::1]:38150", want: "[2001:db8::1]:38150"},
+	}
+	for _, tc := range validCases {
+		envs := requiredEnvs()
+		envs["RESIN_PUBLIC_PROXY_HOST"] = tc.raw
+		setEnvs(t, envs)
+
+		cfg, err := LoadEnvConfig()
+		if err != nil {
+			t.Fatalf("raw=%q: unexpected error: %v", tc.raw, err)
+		}
+		assertEqual(t, "PublicProxyHost", cfg.PublicProxyHost, tc.want)
+	}
+
+	invalidCases := []string{
+		"http://34.84.227.99:38150",
+		"34.84.227.99:38150/path",
+		"user@34.84.227.99:38150",
+		"34.84.227.99:0",
+		"34.84.227.99:65536",
+		"34.84.227.99:abc",
+		":38150",
+		"34.84.227.99 38150",
+	}
+	for _, raw := range invalidCases {
+		envs := requiredEnvs()
+		envs["RESIN_PUBLIC_PROXY_HOST"] = raw
+		setEnvs(t, envs)
+
+		_, err := LoadEnvConfig()
+		if err == nil {
+			t.Fatalf("raw=%q: expected validation error", raw)
+		}
+		assertContains(t, err.Error(), "RESIN_PUBLIC_PROXY_HOST")
+	}
 }
 
 // --- test helpers ---

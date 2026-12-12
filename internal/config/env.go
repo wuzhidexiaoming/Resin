@@ -4,6 +4,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -21,7 +22,8 @@ type EnvConfig struct {
 	LogDir   string
 
 	// Network
-	ListenAddress string
+	ListenAddress   string
+	PublicProxyHost string
 
 	// Ports
 	ResinPort       int
@@ -91,6 +93,7 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	cfg.StateDir = envStr("RESIN_STATE_DIR", "/var/lib/resin")
 	cfg.LogDir = envStr("RESIN_LOG_DIR", "/var/log/resin")
 	cfg.ListenAddress = strings.TrimSpace(envStr("RESIN_LISTEN_ADDRESS", "0.0.0.0"))
+	cfg.PublicProxyHost = strings.TrimSpace(envStr("RESIN_PUBLIC_PROXY_HOST", ""))
 
 	// --- Ports ---
 	cfg.ResinPort = envInt("RESIN_PORT", 2260, &errs)
@@ -185,6 +188,14 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	}
 	if cfg.ListenAddress == "" {
 		errs = append(errs, "RESIN_LISTEN_ADDRESS must not be empty")
+	}
+	if cfg.PublicProxyHost != "" {
+		normalizedPublicProxyHost, err := normalizePublicProxyHost(cfg.PublicProxyHost)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("RESIN_PUBLIC_PROXY_HOST: %v", err))
+		} else {
+			cfg.PublicProxyHost = normalizedPublicProxyHost
+		}
 	}
 
 	validatePort("RESIN_PORT", cfg.ResinPort, &errs)
@@ -394,6 +405,43 @@ func validatePort(name string, value int, errs *[]string) {
 	if value < 1 || value > 65535 {
 		*errs = append(*errs, fmt.Sprintf("%s: port must be 1-65535, got %d", name, value))
 	}
+}
+
+func normalizePublicProxyHost(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.Contains(trimmed, "://") || strings.ContainsAny(trimmed, " \t\r\n/?#@") {
+		return "", fmt.Errorf("must be host or host:port without scheme, path, or credentials, got %q", raw)
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		if strings.Contains(trimmed, ":") {
+			return "[" + trimmed + "]", nil
+		}
+		return trimmed, nil
+	}
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		inner := trimmed[1 : len(trimmed)-1]
+		if net.ParseIP(inner) == nil || !strings.Contains(inner, ":") {
+			return "", fmt.Errorf("invalid bracketed IPv6 host %q", raw)
+		}
+		return trimmed, nil
+	}
+	if host, portStr, err := net.SplitHostPort(trimmed); err == nil {
+		if host == "" {
+			return "", fmt.Errorf("host must not be empty in %q", raw)
+		}
+		portNum, convErr := strconv.Atoi(portStr)
+		if convErr != nil || portNum < 1 || portNum > 65535 {
+			return "", fmt.Errorf("port must be 1-65535 in %q", raw)
+		}
+		return net.JoinHostPort(host, strconv.Itoa(portNum)), nil
+	}
+	if strings.ContainsAny(trimmed, ":[]") {
+		return "", fmt.Errorf("invalid host or host:port %q", raw)
+	}
+	return trimmed, nil
 }
 
 func validatePositive(name string, value int, errs *[]string) {
