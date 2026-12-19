@@ -616,7 +616,7 @@ function PlatformDetailPageContent({ platformId }: { platformId: string }) {
                   </div>
 
                   <div className="field-group">
-                    <label className="field-label" htmlFor="detail-edit-passive-circuit-breaker" style={{ visibility: "hidden" }}>
+                    <label className="field-label field-label-spacer" htmlFor="detail-edit-passive-circuit-breaker">
                       {t("禁用请求失败熔断")}
                     </label>
                     <div className="subscription-switch-item">

@@ -44,12 +44,14 @@ export function CursorPagination({
                     </Select>
                 </label>
 
-                <Button variant="secondary" size="sm" onClick={onPrev} disabled={disabled || pageIndex <= 0}>
-                    {t("上一页")}
-                </Button>
-                <Button variant="secondary" size="sm" onClick={onNext} disabled={disabled || !hasMore}>
-                    {t("下一页")}
-                </Button>
+                <div className="nodes-pagination-nav">
+                    <Button variant="secondary" size="sm" onClick={onPrev} disabled={disabled || pageIndex <= 0}>
+                        {t("上一页")}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={onNext} disabled={disabled || !hasMore}>
+                        {t("下一页")}
+                    </Button>
+                </div>
             </div>
         </div>
     );

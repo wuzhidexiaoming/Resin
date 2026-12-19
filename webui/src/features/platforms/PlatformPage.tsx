@@ -519,7 +519,7 @@ export function PlatformPage() {
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       <Card className="platform-list-card platform-directory-card">
-        <div className="list-card-header">
+        <div className="list-card-header list-card-header-responsive">
           <div>
             <h3>{t("平台列表")}</h3>
             <p>
@@ -529,8 +529,8 @@ export function PlatformPage() {
                 : ""}
             </p>
           </div>
-          <div className="platform-list-controls">
-            <label className="search-box" htmlFor="platform-search" style={{ maxWidth: 240, margin: 0, gap: 6 }}>
+          <div className="list-card-actions platform-list-controls">
+            <label className="search-box list-card-search" htmlFor="platform-search">
               <Search size={16} aria-hidden="true" />
               <Input
                 id="platform-search"
@@ -540,26 +540,27 @@ export function PlatformPage() {
                   setSearch(event.target.value);
                   setPage(0);
                 }}
-                style={{ padding: "6px 10px", borderRadius: 8 }}
               />
             </label>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setCreateModalOpen(true)}
-            >
-              <Plus size={16} aria-hidden="true" />
-              {t("新建")}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleRefresh()}
-              disabled={isRefreshing}
-            >
-              <RefreshCw size={16} className={isRefreshing ? "spin" : undefined} aria-hidden="true" />
-              {t("刷新")}
-            </Button>
+            <div className="list-card-action-buttons">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setCreateModalOpen(true)}
+              >
+                <Plus size={16} aria-hidden="true" />
+                {t("新建")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleRefresh()}
+                disabled={isRefreshing}
+              >
+                <RefreshCw size={16} className={isRefreshing ? "spin" : undefined} aria-hidden="true" />
+                {t("刷新")}
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -925,7 +926,7 @@ export function PlatformPage() {
               </div>
 
               <div className="field-group">
-                <label className="field-label" htmlFor="create-passive-circuit-breaker" style={{ visibility: "hidden" }}>
+                <label className="field-label field-label-spacer" htmlFor="create-passive-circuit-breaker">
                   {t("禁用请求失败熔断")}
                 </label>
                 <div className="subscription-switch-item">

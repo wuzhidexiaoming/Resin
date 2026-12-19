@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -6,13 +7,15 @@ import {
   LayoutDashboard,
   LogOut,
   Logs,
+  Menu,
   Network,
   Regex,
   Rss,
   Server,
   Settings,
+  X,
 } from "lucide-react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Button } from "./ui/Button";
 import { cn } from "../lib/cn";
@@ -49,6 +52,11 @@ export function AppShell() {
   const clearToken = useAuthStore((state) => state.clearToken);
   const token = useAuthStore((state) => state.token);
   const navigate = useNavigate();
+  const location = useLocation();
+  const [mobileNavOpenPath, setMobileNavOpenPath] = useState<string | null>(null);
+  const mobileNavOpen = mobileNavOpenPath === location.pathname;
+  const closeMobileNav = () => setMobileNavOpenPath(null);
+  const toggleMobileNav = () => setMobileNavOpenPath((prev) => (prev === location.pathname ? null : location.pathname));
   const envConfigQuery = useQuery({
     queryKey: ["system-config-env", "shell"],
     queryFn: getEnvConfig,
@@ -78,15 +86,60 @@ export function AppShell() {
   }
   const showAuthWarning = authWarnings.length > 0;
 
+  useEffect(() => {
+    if (!mobileNavOpen) {
+      return;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileNavOpenPath(null);
+      }
+    };
+
+    const mediaQuery = window.matchMedia("(min-width: 1121px)");
+    const onViewportChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setMobileNavOpenPath(null);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    mediaQuery.addEventListener("change", onViewportChange);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      mediaQuery.removeEventListener("change", onViewportChange);
+    };
+  }, [mobileNavOpen]);
+
   const logout = () => {
+    closeMobileNav();
     clearToken();
     navigate("/login", { replace: true });
   };
 
   return (
     <div className="app-layout">
-      <aside className="sidebar">
-        <div className="brand">
+      <header className="mobile-header">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="mobile-menu-btn"
+          onClick={toggleMobileNav}
+          aria-expanded={mobileNavOpen}
+          aria-controls="app-sidebar"
+          aria-label={mobileNavOpen ? t("关闭导航菜单") : t("打开导航菜单")}
+        >
+          <Menu size={18} aria-hidden="true" />
+          {showAuthWarning ? <span className="mobile-menu-alert-dot" aria-hidden="true" /> : null}
+        </Button>
+
+        <div className="mobile-brand">
           <div className="brand-logo" aria-hidden="true">
             <img src={logoSrc} alt="Resin Logo" style={{ width: 20, height: 20 }} />
           </div>
@@ -99,8 +152,45 @@ export function AppShell() {
                 </span>
               ) : null}
             </div>
-            <p className="brand-subtitle">{t("高性能粘性代理池 · 管理面板")}</p>
           </div>
+        </div>
+
+        <LanguageSwitcher className="mobile-header-locale" compact />
+      </header>
+
+      <div
+        className={cn("sidebar-backdrop", mobileNavOpen && "is-open")}
+        onClick={closeMobileNav}
+        aria-hidden="true"
+      />
+
+      <aside id="app-sidebar" className={cn("sidebar", mobileNavOpen && "is-open")}>
+        <div className="sidebar-header-row">
+          <div className="brand">
+            <div className="brand-logo" aria-hidden="true">
+              <img src={logoSrc} alt="Resin Logo" style={{ width: 20, height: 20 }} />
+            </div>
+            <div className="brand-copy">
+              <div className="brand-title-row">
+                <p className="brand-title">Resin</p>
+                {version ? (
+                  <span className="brand-version" title={version} aria-label={`Version ${version}`}>
+                    {version}
+                  </span>
+                ) : null}
+              </div>
+              <p className="brand-subtitle">{t("高性能粘性代理池 · 管理面板")}</p>
+            </div>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="sidebar-close-btn"
+            onClick={closeMobileNav}
+            aria-label={t("关闭导航菜单")}
+          >
+            <X size={16} aria-hidden="true" />
+          </Button>
         </div>
 
         <div className="sidebar-main">
@@ -111,6 +201,7 @@ export function AppShell() {
                 <NavLink
                   key={item.path}
                   to={item.path}
+                  onClick={closeMobileNav}
                   className={({ isActive }) => cn("nav-item", isActive && "nav-item-active")}
                 >
                   <Icon size={16} />

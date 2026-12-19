@@ -1,4 +1,5 @@
 import { type ColumnDef, flexRender, getCoreRowModel, type TableMeta, useReactTable } from "@tanstack/react-table";
+import { useI18n } from "../../i18n";
 
 type DataTableProps<T> = {
     data: T[];
@@ -10,6 +11,7 @@ type DataTableProps<T> = {
     getRowId?: (row: T) => string;
     className?: string;
     wrapClassName?: string;
+    ariaLabel?: string;
 };
 
 export function DataTable<T>({
@@ -21,7 +23,9 @@ export function DataTable<T>({
     getRowId,
     className,
     wrapClassName,
+    ariaLabel,
 }: DataTableProps<T>) {
+    const { t } = useI18n();
     // TanStack Table returns mutable table helpers; React Compiler intentionally skips memoizing here.
     // eslint-disable-next-line react-hooks/incompatible-library
     const table = useReactTable({
@@ -33,7 +37,12 @@ export function DataTable<T>({
     });
 
     return (
-        <div className={`data-table-wrap ${wrapClassName ?? ""}`}>
+        <div
+            className={`data-table-wrap ${wrapClassName ?? ""}`}
+            tabIndex={0}
+            role="region"
+            aria-label={ariaLabel ?? t("数据表格")}
+        >
             <table className={`data-table ${className ?? ""}`}>
                 <thead>
                     {table.getHeaderGroups().map((headerGroup) => (

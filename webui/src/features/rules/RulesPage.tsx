@@ -288,39 +288,40 @@ export function RulesPage() {
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       <Card className="platform-list-card platform-directory-card rules-list-card">
-        <div className="list-card-header">
+        <div className="list-card-header list-card-header-responsive">
           <div>
             <h3>{t("规则列表")}</h3>
             <p>{t("共 {{count}} 条", { count: rules.length })}</p>
           </div>
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-            <label className="search-box" htmlFor="rules-search" style={{ maxWidth: 200, margin: 0, gap: 6 }}>
+          <div className="list-card-actions">
+            <label className="search-box list-card-search" htmlFor="rules-search">
               <Search size={16} />
               <Input
                 id="rules-search"
                 placeholder={t("搜索规则")}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                style={{ padding: "6px 10px", borderRadius: 8 }}
               />
             </label>
-            <Button variant="secondary" size="sm" onClick={() => setCreateModalOpen(true)}>
-              <Plus size={16} />
-              {t("新建")}
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => setResolveModalOpen(true)}>
-              <Bug size={16} />
-              {t("调试")}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void rulesQuery.refetch()}
-              disabled={rulesQuery.isFetching}
-            >
-              <RefreshCw size={16} className={rulesQuery.isFetching ? "spin" : undefined} />
-              {t("刷新")}
-            </Button>
+            <div className="list-card-action-buttons">
+              <Button variant="secondary" size="sm" onClick={() => setCreateModalOpen(true)}>
+                <Plus size={16} />
+                {t("新建")}
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setResolveModalOpen(true)}>
+                <Bug size={16} />
+                {t("调试")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void rulesQuery.refetch()}
+                disabled={rulesQuery.isFetching}
+              >
+                <RefreshCw size={16} className={rulesQuery.isFetching ? "spin" : undefined} />
+                {t("刷新")}
+              </Button>
+            </div>
           </div>
         </div>
       </Card>
