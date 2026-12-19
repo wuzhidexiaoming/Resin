@@ -480,9 +480,9 @@ export function SystemConfigPage() {
 
               <section className="syscfg-section">
                 <h4>{t("请求日志")}</h4>
-                <div className="syscfg-checkbox-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface-sunken, rgba(0,0,0,0.02))", padding: "12px 16px", borderRadius: "8px", border: "1px solid var(--border)" }}>
-                    <div style={{ display: "flex", alignItems: "center" }}>
+                <div className="syscfg-checkbox-grid">
+                  <div className="syscfg-switch-card">
+                    <div className="syscfg-switch-label-row">
                       <span className="field-label" style={{ margin: 0, fontWeight: 500 }}>{t("启用请求日志")}</span>
                       {renderRestoreButton("request_log_enabled")}
                     </div>
@@ -491,8 +491,8 @@ export function SystemConfigPage() {
                       onChange={(event) => setFormField("request_log_enabled", event.target.checked)}
                     />
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface-sunken, rgba(0,0,0,0.02))", padding: "12px 16px", borderRadius: "8px", border: "1px solid var(--border)" }}>
-                    <div style={{ display: "flex", alignItems: "center" }}>
+                  <div className="syscfg-switch-card">
+                    <div className="syscfg-switch-label-row">
                       <span className="field-label" style={{ margin: 0, fontWeight: 500 }}>{t("记录详细反代日志")}</span>
                       {renderRestoreButton("reverse_proxy_log_detail_enabled")}
                     </div>
@@ -932,12 +932,12 @@ export function SystemConfigPage() {
 
                 <section className="syscfg-section">
                   <h4>{t("服务鉴权状态")}</h4>
-                  <div className="syscfg-checkbox-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface-sunken, rgba(0,0,0,0.02))", padding: "12px 16px", borderRadius: "8px", border: "1px solid var(--border)", opacity: 0.7 }}>
+                  <div className="syscfg-checkbox-grid">
+                    <div className="syscfg-switch-card syscfg-switch-card-readonly">
                       <span className="field-label" style={{ margin: 0, fontWeight: 500 }}>{t("已配置管理端令牌")}</span>
                       <Switch checked={envBaseline.admin_token_set} disabled />
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--surface-sunken, rgba(0,0,0,0.02))", padding: "12px 16px", borderRadius: "8px", border: "1px solid var(--border)", opacity: 0.7 }}>
+                    <div className="syscfg-switch-card syscfg-switch-card-readonly">
                       <span className="field-label" style={{ margin: 0, fontWeight: 500 }}>{t("已配置代理令牌")}</span>
                       <Switch checked={envBaseline.proxy_token_set} disabled />
                     </div>

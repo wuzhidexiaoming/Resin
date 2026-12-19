@@ -774,13 +774,13 @@ export function SubscriptionPage() {
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       <Card className="platform-list-card platform-directory-card">
-        <div className="list-card-header">
+        <div className="list-card-header list-card-header-responsive">
           <div>
             <h3>{t("订阅列表")}</h3>
             <p>{t("共 {{count}} 个订阅", { count: totalSubscriptions })}</p>
           </div>
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-            <label className="subscription-inline-filter" htmlFor="sub-status-filter" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <div className="list-card-actions">
+            <label className="subscription-inline-filter subscription-inline-filter-row" htmlFor="sub-status-filter">
               <Filter size={16} />
               <Select
                 id="sub-status-filter"
@@ -795,7 +795,7 @@ export function SubscriptionPage() {
                 <option value="disabled">{t("仅禁用")}</option>
               </Select>
             </label>
-            <label className="search-box" htmlFor="subscription-search" style={{ maxWidth: 200, margin: 0, gap: 6 }}>
+            <label className="search-box list-card-search" htmlFor="subscription-search">
               <Search size={16} />
               <Input
                 id="subscription-search"
@@ -805,26 +805,27 @@ export function SubscriptionPage() {
                   setSearch(event.target.value);
                   setPage(0);
                 }}
-                style={{ padding: "6px 10px", borderRadius: 8 }}
               />
             </label>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setCreateModalOpen(true)}
-            >
-              <Plus size={16} />
-              {t("新建")}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => subscriptionsQuery.refetch()}
-              disabled={subscriptionsQuery.isFetching}
-            >
-              <RefreshCw size={16} className={subscriptionsQuery.isFetching ? "spin" : undefined} />
-              {t("刷新")}
-            </Button>
+            <div className="list-card-action-buttons">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setCreateModalOpen(true)}
+              >
+                <Plus size={16} />
+                {t("新建")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => subscriptionsQuery.refetch()}
+                disabled={subscriptionsQuery.isFetching}
+              >
+                <RefreshCw size={16} className={subscriptionsQuery.isFetching ? "spin" : undefined} />
+                {t("刷新")}
+              </Button>
+            </div>
           </div>
         </div>
       </Card>

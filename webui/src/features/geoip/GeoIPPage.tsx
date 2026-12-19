@@ -155,7 +155,7 @@ export function GeoIPPage() {
 
             <div className="form-grid single-column" style={{ marginTop: "16px", marginBottom: "16px" }}>
               <div className="field-group">
-                <div style={{ display: "flex", gap: "8px" }}>
+                <div className="geoip-lookup-row">
                   <Input
                     id="geoip-single-ip"
                     placeholder={t("输入 IP 地址例如 8.8.8.8")}
@@ -172,8 +172,9 @@ export function GeoIPPage() {
                     variant="secondary"
                     onClick={() => void lookupMutation.mutateAsync()}
                     disabled={lookupMutation.isPending}
-                    style={{ padding: "0 12px" }}
+                    className="geoip-lookup-btn"
                     title={t("查询")}
+                    aria-label={t("查询")}
                   >
                     <Search size={16} className={lookupMutation.isPending ? "spin" : undefined} />
                   </Button>

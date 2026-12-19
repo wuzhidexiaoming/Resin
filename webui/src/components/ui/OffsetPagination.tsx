@@ -79,17 +79,19 @@ export function OffsetPagination({
           <span>{t("页")}</span>
         </label>
 
-        <Button variant="secondary" size="sm" onClick={() => jumpTo(normalizedPage - 1)} disabled={disabled || normalizedPage <= 0}>
-          {t("上一页")}
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => jumpTo(normalizedPage + 1)}
-          disabled={disabled || normalizedPage >= normalizedTotalPages - 1}
-        >
-          {t("下一页")}
-        </Button>
+        <div className="nodes-pagination-nav">
+          <Button variant="secondary" size="sm" onClick={() => jumpTo(normalizedPage - 1)} disabled={disabled || normalizedPage <= 0}>
+            {t("上一页")}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => jumpTo(normalizedPage + 1)}
+            disabled={disabled || normalizedPage >= normalizedTotalPages - 1}
+          >
+            {t("下一页")}
+          </Button>
+        </div>
       </div>
     </div>
   );

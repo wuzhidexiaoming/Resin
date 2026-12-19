@@ -784,14 +784,11 @@ export function RequestLogsPage() {
 
       <Card className="filter-card platform-list-card platform-directory-card">
         <div className="list-card-header">
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
+          <div className="logs-filters-stack">
             {/* 时间与路由信息 */}
-            <div
-              className="logs-inline-filters"
-              style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "flex-end" }}
-            >
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-from" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+            <div className="logs-inline-filters">
+              <div className="logs-filter-item logs-filter-item-datetime">
+                <label htmlFor="logs-from" className="inline-filter-label">
                   {t("开始时间")}
                 </label>
                 <Input
@@ -799,12 +796,12 @@ export function RequestLogsPage() {
                   type="datetime-local"
                   value={filters.from_local}
                   onChange={(event) => updateFilter("from_local", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-to" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item logs-filter-item-datetime">
+                <label htmlFor="logs-to" className="inline-filter-label">
                   {t("结束时间")}
                 </label>
                 <Input
@@ -812,61 +809,58 @@ export function RequestLogsPage() {
                   type="datetime-local"
                   value={filters.to_local}
                   onChange={(event) => updateFilter("to_local", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-platform-name" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item">
+                <label htmlFor="logs-platform-name" className="inline-filter-label">
                   {t("平台")}
                 </label>
                 <Input
                   id="logs-platform-name"
                   value={filters.platform_name}
                   onChange={(event) => updateFilter("platform_name", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-account" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item">
+                <label htmlFor="logs-account" className="inline-filter-label">
                   {t("账号")}
                 </label>
                 <Input
                   id="logs-account"
                   value={filters.account}
                   onChange={(event) => updateFilter("account", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-target-host" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item">
+                <label htmlFor="logs-target-host" className="inline-filter-label">
                   {t("目标主机")}
                 </label>
                 <Input
                   id="logs-target-host"
                   value={filters.target_host}
                   onChange={(event) => updateFilter("target_host", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
             </div>
 
             {/* 网络状态与操作 */}
-            <div
-              className="logs-inline-filters"
-              style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "flex-end" }}
-            >
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-proxy-type" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+            <div className="logs-inline-filters">
+              <div className="logs-filter-item">
+                <label htmlFor="logs-proxy-type" className="inline-filter-label">
                   {t("代理类型")}
                 </label>
                 <Select
                   id="logs-proxy-type"
                   value={filters.proxy_type}
                   onChange={(event) => updateFilter("proxy_type", event.target.value as ProxyTypeFilter)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 >
                   <option value="all">{t("全部")}</option>
                   <option value="1">{t("HTTP 正向代理")}</option>
@@ -875,27 +869,27 @@ export function RequestLogsPage() {
                 </Select>
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-egress-ip" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item">
+                <label htmlFor="logs-egress-ip" className="inline-filter-label">
                   {t("出口 IP")}
                 </label>
                 <Input
                   id="logs-egress-ip"
                   value={filters.egress_ip}
                   onChange={(event) => updateFilter("egress_ip", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-net-ok" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item">
+                <label htmlFor="logs-net-ok" className="inline-filter-label">
                   {t("网络状态")}
                 </label>
                 <Select
                   id="logs-net-ok"
                   value={filters.net_ok}
                   onChange={(event) => updateFilter("net_ok", event.target.value as BoolFilter)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 >
                   <option value="all">{t("全部")}</option>
                   <option value="true">{t("成功")}</option>
@@ -903,8 +897,8 @@ export function RequestLogsPage() {
                 </Select>
               </div>
 
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                <label htmlFor="logs-http-status" style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              <div className="logs-filter-item">
+                <label htmlFor="logs-http-status" className="inline-filter-label">
                   {t("HTTP 状态")}
                 </label>
                 <Input
@@ -912,17 +906,17 @@ export function RequestLogsPage() {
                   placeholder="100-599"
                   value={filters.http_status}
                   onChange={(event) => updateFilter("http_status", event.target.value)}
-                  style={{ width: "100%", padding: "4px 8px", fontSize: "0.875rem", minHeight: "32px", height: "32px" }}
+                  className="inline-filter-control"
                 />
               </div>
 
-              <div style={{ flex: "0 0 auto", display: "flex", gap: "0.5rem", marginBottom: "0.125rem", marginLeft: "auto" }}>
+              <div className="inline-filter-actions logs-filter-actions">
                 <Button
                   size="sm"
                   variant="secondary"
                   onClick={() => void logsQuery.refetch()}
                   disabled={logsQuery.isFetching}
-                  style={{ minHeight: "32px", height: "32px", padding: "0 0.75rem", display: "flex", alignItems: "center", gap: "0.25rem" }}
+                  className="inline-filter-action-btn"
                 >
                   <RefreshCw size={14} className={logsQuery.isFetching ? "spin" : undefined} />
                   {t("刷新")}
@@ -931,7 +925,7 @@ export function RequestLogsPage() {
                   size="sm"
                   variant="secondary"
                   onClick={resetFilters}
-                  style={{ minHeight: "32px", height: "32px", padding: "0 0.75rem", display: "flex", alignItems: "center", gap: "0.25rem" }}
+                  className="inline-filter-action-btn"
                 >
                   <Eraser size={14} />
                   {t("重置")}
@@ -1072,16 +1066,7 @@ export function RequestLogsPage() {
                   <h4>{t("诊断")}</h4>
                   <p>{t("异常排查与连接状态分析。")}</p>
                 </div>
-                <div style={{
-                  backgroundColor: "var(--surface)",
-                  border: "1px solid var(--border)",
-                  borderRadius: "12px",
-                  padding: "16px",
-                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                  fontSize: "13px",
-                  color: "var(--text-secondary)",
-                  lineHeight: "1.6",
-                }}>
+                <div className="logs-diagnostic-box">
                   {(detailLog.resin_error || detailLog.upstream_stage || detailLog.upstream_err_kind || detailLog.upstream_errno || detailLog.upstream_err_msg) ? (
                     <table style={{ borderCollapse: "collapse", width: "100%" }}>
                       <tbody>
