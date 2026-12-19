@@ -1962,3 +1962,98 @@ func TestAPIContract_MetricsEndpoints(t *testing.T) {
 	}
 	assertErrorCode(t, rec, "INVALID_ARGUMENT")
 }
+
+func TestAPIContract_PlatformProxyToken_CRUDAndKeywordExclusion(t *testing.T) {
+	srv, _, _ := newControlPlaneTestServer(t)
+
+	// 1. Create platform without proxy_token -> auto-generated valid token returned.
+	createRec := doJSONRequest(t, srv, http.MethodPost, "/api/v1/platforms", map[string]any{
+		"name": "token-api-plat",
+	}, true)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+	created := decodeJSONMap(t, createRec)
+	platID, _ := created["id"].(string)
+	autoToken, _ := created["proxy_token"].(string)
+	if err := platform.ValidateProxyToken(autoToken); err != nil {
+		t.Fatalf("auto-generated proxy_token invalid (%q): %v", autoToken, err)
+	}
+
+	// 2. GET /api/v1/platforms/{id} returns proxy_token.
+	getRec := doJSONRequest(t, srv, http.MethodGet, "/api/v1/platforms/"+platID, nil, true)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	if got := decodeJSONMap(t, getRec)["proxy_token"]; got != autoToken {
+		t.Fatalf("get proxy_token = %v, want %q", got, autoToken)
+	}
+
+	// 3. List returns proxy_token, and keyword search MUST NOT match proxy_token.
+	listRec := doJSONRequest(t, srv, http.MethodGet, "/api/v1/platforms", nil, true)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	items := decodeJSONMap(t, listRec)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["proxy_token"] != autoToken {
+		t.Fatalf("list proxy_token mismatch: %+v", items)
+	}
+
+	// Set a distinctive custom token via PATCH to ensure zero chance of accidental ID/name overlap.
+	customTok := "DistinctSecretToken_987654321"
+	patchRec := doJSONRequest(t, srv, http.MethodPatch, "/api/v1/platforms/"+platID, map[string]any{
+		"proxy_token": customTok,
+	}, true)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("patch proxy_token status=%d body=%s", patchRec.Code, patchRec.Body.String())
+	}
+	if got := decodeJSONMap(t, patchRec)["proxy_token"]; got != customTok {
+		t.Fatalf("patch proxy_token = %v, want %q", got, customTok)
+	}
+
+	searchRec := doJSONRequest(t, srv, http.MethodGet, "/api/v1/platforms?keyword=DistinctSecretToken", nil, true)
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("keyword search status=%d body=%s", searchRec.Code, searchRec.Body.String())
+	}
+	if searchItems := decodeJSONMap(t, searchRec)["items"].([]any); len(searchItems) != 0 {
+		t.Fatalf("keyword search should NOT match proxy_token, got %d items", len(searchItems))
+	}
+
+	// 4. PATCH omitting proxy_token preserves it.
+	patchOther := doJSONRequest(t, srv, http.MethodPatch, "/api/v1/platforms/"+platID, map[string]any{
+		"sticky_ttl": "2h",
+	}, true)
+	if patchOther.Code != http.StatusOK {
+		t.Fatalf("patch sticky_ttl status=%d body=%s", patchOther.Code, patchOther.Body.String())
+	}
+	if got := decodeJSONMap(t, patchOther)["proxy_token"]; got != customTok {
+		t.Fatalf("unrelated patch mutated proxy_token: got %v, want %q", got, customTok)
+	}
+
+	// 5. Reset preserves proxy_token.
+	resetRec := doJSONRequest(t, srv, http.MethodPost, "/api/v1/platforms/"+platID+"/actions/reset-to-default", nil, true)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("reset status=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+	if got := decodeJSONMap(t, resetRec)["proxy_token"]; got != customTok {
+		t.Fatalf("reset mutated proxy_token: got %v, want %q", got, customTok)
+	}
+
+	// 6. Invalid proxy_token on Create and PATCH returns 400 INVALID_ARGUMENT.
+	badCreate := doJSONRequest(t, srv, http.MethodPost, "/api/v1/platforms", map[string]any{
+		"name":        "bad-tok-plat",
+		"proxy_token": "api",
+	}, true)
+	if badCreate.Code != http.StatusBadRequest {
+		t.Fatalf("bad create status=%d, want 400 body=%s", badCreate.Code, badCreate.Body.String())
+	}
+	assertErrorCode(t, badCreate, "INVALID_ARGUMENT")
+
+	badPatch := doJSONRequest(t, srv, http.MethodPatch, "/api/v1/platforms/"+platID, map[string]any{
+		"proxy_token": "",
+	}, true)
+	if badPatch.Code != http.StatusBadRequest {
+		t.Fatalf("bad patch status=%d, want 400 body=%s", badPatch.Code, badPatch.Body.String())
+	}
+	assertErrorCode(t, badPatch, "INVALID_ARGUMENT")
+}

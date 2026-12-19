@@ -71,6 +71,7 @@ func NewConfiguredPlatform(
 	fixedAccountHeader string,
 	allocationPolicy string,
 	passiveCircuitBreakerDisabled bool,
+	proxyToken string,
 ) *Platform {
 	normalizedFixedHeaders, fixedHeaders, err := NormalizeFixedAccountHeaders(fixedAccountHeader)
 	if err != nil {
@@ -78,6 +79,7 @@ func NewConfiguredPlatform(
 		fixedHeaders = nil
 	}
 	plat := NewPlatformWithTagFilter(id, name, regexFilters, regionFilters)
+	plat.ProxyToken = proxyToken
 	plat.StickyTTLNs = stickyTTLNs
 	plat.ReverseProxyMissAction = missAction
 	plat.ReverseProxyEmptyAccountBehavior = emptyAccountBehavior
@@ -129,6 +131,11 @@ func BuildFromModel(mp model.Platform) (*Platform, error) {
 			ReverseProxyEmptyAccountBehaviorFixedHeader,
 		)
 	}
+	if mp.ProxyToken != "" {
+		if err := ValidateProxyToken(mp.ProxyToken); err != nil {
+			return nil, fmt.Errorf("decode platform %s proxy_token: %w", mp.ID, err)
+		}
+	}
 
 	return NewConfiguredPlatform(
 		mp.ID,
@@ -141,5 +148,6 @@ func BuildFromModel(mp model.Platform) (*Platform, error) {
 		fixedHeader,
 		mp.AllocationPolicy,
 		mp.PassiveCircuitBreakerDisabled,
+		mp.ProxyToken,
 	), nil
 }

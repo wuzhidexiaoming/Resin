@@ -93,6 +93,7 @@ var runtimeConfigAllowedFields = map[string]bool{
 
 var platformPatchAllowedFields = map[string]bool{
 	"name":                                 true,
+	"proxy_token":                          true,
 	"sticky_ttl":                           true,
 	"regex_filters":                        true,
 	"region_filters":                       true,

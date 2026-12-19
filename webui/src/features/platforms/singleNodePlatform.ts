@@ -529,11 +529,12 @@ function encodeSegment(value: string): string {
 export function buildSingleNodeProxyString(params: {
   platformName: string;
   format: ProxyCopyFormat;
+  proxyToken?: string | null;
   proxyTokenSet: boolean;
   publicProxyHost?: string | null;
   fallbackPort?: number;
 }): string {
-  const { platformName, format, proxyTokenSet, publicProxyHost, fallbackPort = 2260 } = params;
+  const { platformName, format, proxyToken, proxyTokenSet, publicProxyHost, fallbackPort = 2260 } = params;
   if (format === "name") {
     return platformName;
   }
@@ -543,8 +544,11 @@ export function buildSingleNodeProxyString(params: {
     fallbackPort,
   });
   const encodedName = encodeSegment(platformName);
+  const trimmedPlatformToken = proxyToken?.trim() ?? "";
   let userInfo = encodedName;
-  if (proxyTokenSet) {
+  if (trimmedPlatformToken) {
+    userInfo = `${encodedName}:${encodeSegment(trimmedPlatformToken)}`;
+  } else if (proxyTokenSet) {
     const tokenRaw = readStoredProxyToken().trim() || TOKEN_PLACEHOLDER;
     userInfo = `${encodedName}:${encodeSegment(tokenRaw)}`;
   }

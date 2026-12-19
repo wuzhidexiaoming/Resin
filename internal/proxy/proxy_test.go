@@ -1490,3 +1490,293 @@ func (m *mockPassiveHealthRecorder) ApplyFeedback(hash node.Hash, _ uint64, f no
 	}
 	return true
 }
+
+func TestForwardProxy_PerPlatformTokenAuthAndIsolation(t *testing.T) {
+	lookup := newAuthTestPlatformLookup()
+	rawCred := func(raw string) string {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(raw))
+	}
+
+	fp := NewForwardProxy(ForwardProxyConfig{
+		ProxyToken:     "global-tok",
+		PlatformLookup: lookup,
+	})
+
+	allowed := []struct {
+		name     string
+		cred     string
+		wantPlat string
+		wantAcct string
+	}{
+		{name: "platA_token_only", cred: "PlatformA:plat-a-token", wantPlat: "PlatformA", wantAcct: ""},
+		{name: "platA_token_dot_acct", cred: "PlatformA.acct1:plat-a-token", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "platA_token_colon_acct", cred: "PlatformA:acct1:plat-a-token", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "platB_token_only", cred: "PlatformB:plat-b-token", wantPlat: "PlatformB", wantAcct: ""},
+		{name: "default_token_empty_plat", cred: ":default-plat-token", wantPlat: "", wantAcct: ""},
+		{name: "default_token_named_Default", cred: "Default:default-plat-token", wantPlat: "Default", wantAcct: ""},
+		{name: "default_token_dot_acct", cred: ".acct1:default-plat-token", wantPlat: "", wantAcct: "acct1"},
+		{name: "global_token_platA", cred: "PlatformA:global-tok", wantPlat: "PlatformA", wantAcct: ""},
+		{name: "global_token_unknown", cred: "Unknown:global-tok", wantPlat: "Unknown", wantAcct: ""},
+	}
+	for _, tc := range allowed {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodConnect} {
+				req := httptest.NewRequest(method, "http://example.com/", nil)
+				req.Header.Set("Proxy-Authorization", rawCred(tc.cred))
+				plat, acct, err := fp.authenticate(req)
+				if err != nil {
+					t.Fatalf("%s: unexpected auth error: %v", method, err)
+				}
+				if plat != tc.wantPlat || acct != tc.wantAcct {
+					t.Fatalf("%s: got (%q, %q), want (%q, %q)", method, plat, acct, tc.wantPlat, tc.wantAcct)
+				}
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		cred string
+	}{
+		{name: "platA_token_on_platB", cred: "PlatformB:plat-a-token"},
+		{name: "platA_token_on_platB_acct", cred: "PlatformB.acct1:plat-a-token"},
+		{name: "platA_token_on_default_empty", cred: ":plat-a-token"},
+		{name: "platA_token_on_Default", cred: "Default:plat-a-token"},
+		{name: "platA_token_on_unknown", cred: "Unknown:plat-a-token"},
+		{name: "default_token_on_platA", cred: "PlatformA:default-plat-token"},
+		{name: "empty_password_on_platNoToken", cred: "PlatformNoToken:"},
+		{name: "empty_password_on_platA", cred: "PlatformA:"},
+	}
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodConnect} {
+				req := httptest.NewRequest(method, "http://example.com/", nil)
+				if method == http.MethodConnect {
+					req.Host = "example.com:443"
+				}
+				req.Header.Set("Proxy-Authorization", rawCred(tc.cred))
+				w := httptest.NewRecorder()
+				fp.ServeHTTP(w, req)
+				if w.Code != http.StatusForbidden || w.Header().Get("X-Resin-Error") != "AUTH_FAILED" {
+					t.Fatalf("%s: got status=%d err=%q, want 403 AUTH_FAILED", method, w.Code, w.Header().Get("X-Resin-Error"))
+				}
+			}
+		})
+	}
+}
+
+func TestForwardProxy_AuthDisabled_PlatformTokenDoesNotPolluteAccount(t *testing.T) {
+	lookup := newAuthTestPlatformLookup()
+	rawCred := func(raw string) string {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(raw))
+	}
+
+	fp := NewForwardProxy(ForwardProxyConfig{
+		ProxyToken:     "",
+		PlatformLookup: lookup,
+	})
+
+	tests := []struct {
+		name        string
+		cred        string
+		requireInfo bool
+		wantPlat    string
+		wantAcct    string
+	}{
+		{name: "plat_with_own_token", cred: "PlatformA:plat-a-token", wantPlat: "PlatformA", wantAcct: ""},
+		{name: "plat_with_own_token_require_info", cred: "PlatformA:plat-a-token", requireInfo: true, wantPlat: "PlatformA", wantAcct: ""},
+		{name: "default_empty_with_own_token", cred: ":default-plat-token", wantPlat: "", wantAcct: ""},
+		{name: "default_named_with_own_token", cred: "Default:default-plat-token", wantPlat: "Default", wantAcct: ""},
+		{name: "plat_dot_acct_with_own_token", cred: "PlatformA.acct1:plat-a-token", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "plat_colon_acct_with_own_token", cred: "PlatformA:acct1:plat-a-token", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "plat_with_non_token_account", cred: "PlatformA:acct1", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "empty_plat_with_non_token_account", cred: ":acct1", wantPlat: "", wantAcct: "acct1"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+			if tc.requireInfo {
+				req = req.WithContext(ContextWithInboundPolicy(req.Context(), InboundPolicy{RequireProxyAuthInfo: true}))
+			}
+			req.Header.Set("Proxy-Authorization", rawCred(tc.cred))
+			plat, acct, err := fp.authenticate(req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if plat != tc.wantPlat || acct != tc.wantAcct {
+				t.Fatalf("got (%q, %q), want (%q, %q)", plat, acct, tc.wantPlat, tc.wantAcct)
+			}
+		})
+	}
+}
+
+func TestReverseProxy_PerPlatformTokenAuthAndIsolation(t *testing.T) {
+	lookup := newAuthTestPlatformLookup()
+	rp := NewReverseProxy(ReverseProxyConfig{
+		ProxyToken:     "global-tok",
+		PlatformLookup: lookup,
+	})
+
+	allowed := []struct {
+		name     string
+		path     string
+		wantPlat string
+		wantAcct string
+	}{
+		{name: "platA_token", path: "/plat-a-token/PlatformA/https/example.com/v1", wantPlat: "PlatformA", wantAcct: ""},
+		{name: "platA_token_dot_acct", path: "/plat-a-token/PlatformA.acct1/https/example.com/v1", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "platA_token_colon_acct", path: "/plat-a-token/PlatformA:acct1/https/example.com/v1", wantPlat: "PlatformA", wantAcct: "acct1"},
+		{name: "default_token_empty_plat_acct", path: "/default-plat-token/:acct1/https/example.com/v1", wantPlat: "", wantAcct: "acct1"},
+		{name: "default_token_empty_identity", path: "/default-plat-token//https/example.com/v1", wantPlat: "", wantAcct: ""},
+		{name: "default_token_named_Default", path: "/default-plat-token/Default/https/example.com/v1", wantPlat: "Default", wantAcct: ""},
+		{name: "global_token", path: "/global-tok/PlatformB/https/example.com/v1", wantPlat: "PlatformB", wantAcct: ""},
+	}
+	for _, tc := range allowed {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			parsed, err := rp.parsePath(tc.path)
+			if err != nil {
+				t.Fatalf("parsePath(%q): unexpected error %v", tc.path, err)
+			}
+			if parsed.PlatformName != tc.wantPlat || parsed.Account != tc.wantAcct {
+				t.Fatalf("parsePath(%q): got (%q, %q), want (%q, %q)", tc.path, parsed.PlatformName, parsed.Account, tc.wantPlat, tc.wantAcct)
+			}
+		})
+	}
+
+	// Valid platform token with too few segments should return ErrURLParseError (400), not ErrAuthFailed.
+	if _, err := rp.parsePath("/plat-a-token/PlatformA"); err != ErrURLParseError {
+		t.Fatalf("valid platform token short path: got %v, want ErrURLParseError", err)
+	}
+
+	rejected := []struct {
+		name string
+		path string
+	}{
+		{name: "single_segment_dashboard", path: "/dashboard"},
+		{name: "platA_token_on_platB", path: "/plat-a-token/PlatformB/https/example.com/v1"},
+		{name: "platA_token_on_platB_short", path: "/plat-a-token/PlatformB"},
+		{name: "platA_token_on_default_empty", path: "/plat-a-token/:acct1/https/example.com/v1"},
+		{name: "platA_token_on_Default", path: "/plat-a-token/Default/https/example.com/v1"},
+		{name: "platA_token_on_unknown", path: "/plat-a-token/Unknown/https/example.com/v1"},
+		{name: "empty_token_segment", path: "//PlatformA/https/example.com/v1"},
+		{name: "empty_token_on_platNoToken", path: "//PlatformNoToken/https/example.com/v1"},
+	}
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if _, err := rp.parsePath(tc.path); err != ErrAuthFailed {
+				t.Fatalf("parsePath(%q): got %v, want ErrAuthFailed", tc.path, err)
+			}
+		})
+	}
+
+	// Auth-disabled mode still accepts /{platToken}/{plat}/http/... cleanly.
+	rpDisabled := NewReverseProxy(ReverseProxyConfig{
+		ProxyToken:     "",
+		PlatformLookup: lookup,
+	})
+	parsed, err := rpDisabled.parsePath("/plat-a-token/PlatformA/http/example.com/test")
+	if err != nil {
+		t.Fatalf("auth-disabled parsePath failed: %v", err)
+	}
+	if parsed.PlatformName != "PlatformA" || parsed.Account != "" {
+		t.Fatalf("auth-disabled parsed = (%q, %q), want (PlatformA, \"\")", parsed.PlatformName, parsed.Account)
+	}
+}
+
+func TestProxyEntryPoints_E2EPerPlatformTokenAndPoolFallback(t *testing.T) {
+	env := newProxyE2EEnv(t)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok:" + r.URL.Path))
+	}))
+	defer upstream.Close()
+
+	setProxyE2EOutboundDialFunc(t, env, func(ctx context.Context, network string, _ M.Socksaddr) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, upstream.Listener.Addr().String())
+	})
+
+	platA, ok := env.pool.GetPlatformByName("plat")
+	if !ok {
+		t.Fatal("missing platform 'plat'")
+	}
+	platA.ProxyToken = "tok-plat-a"
+
+	platB := platform.NewPlatform("plat-b-id", "plat-b", nil, nil)
+	platB.StickyTTLNs = int64(time.Hour)
+	platB.ReverseProxyMissAction = "TREAT_AS_EMPTY"
+	platB.ProxyToken = "tok-plat-b"
+	env.pool.RegisterPlatform(platB)
+	env.pool.RebuildPlatform(platB)
+
+	// Intentionally omit PlatformLookup to verify Pool.(PlatformLookup) fallback.
+	fp := NewForwardProxy(ForwardProxyConfig{
+		ProxyToken: "global-tok",
+		Router:     env.router,
+		Pool:       env.pool,
+	})
+	rp := NewReverseProxy(ReverseProxyConfig{
+		ProxyToken: "global-tok",
+		Router:     env.router,
+		Pool:       env.pool,
+	})
+
+	// 1. Forward HTTP GET with plat's own token succeeds.
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/fwd-ok", nil)
+	req.Header.Set("Proxy-Authorization", basicAuth("plat", "tok-plat-a"))
+	w := httptest.NewRecorder()
+	fp.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "ok:/fwd-ok" {
+		t.Fatalf("forward with own token: status=%d body=%q", w.Code, w.Body.String())
+	}
+
+	// 2. Forward HTTP GET with plat-a's token targeting plat-b fails with 403 AUTH_FAILED.
+	req = httptest.NewRequest(http.MethodGet, "http://example.com/fwd-cross", nil)
+	req.Header.Set("Proxy-Authorization", basicAuth("plat-b", "tok-plat-a"))
+	w = httptest.NewRecorder()
+	fp.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || w.Header().Get("X-Resin-Error") != "AUTH_FAILED" {
+		t.Fatalf("forward cross-platform: status=%d err=%q", w.Code, w.Header().Get("X-Resin-Error"))
+	}
+
+	// 3. Reverse HTTP GET with plat's own token succeeds.
+	req = httptest.NewRequest(http.MethodGet, "/tok-plat-a/plat/http/example.com/rev-ok", nil)
+	w = httptest.NewRecorder()
+	rp.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "ok:/rev-ok" {
+		t.Fatalf("reverse with own token: status=%d body=%q", w.Code, w.Body.String())
+	}
+
+	// 4. Reverse HTTP GET with plat-a's token targeting plat-b fails with 403 AUTH_FAILED.
+	req = httptest.NewRequest(http.MethodGet, "/tok-plat-a/plat-b/http/example.com/rev-cross", nil)
+	w = httptest.NewRecorder()
+	rp.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || w.Header().Get("X-Resin-Error") != "AUTH_FAILED" {
+		t.Fatalf("reverse cross-platform: status=%d err=%q", w.Code, w.Header().Get("X-Resin-Error"))
+	}
+
+	// 5. Atomic token rotation via ReplacePlatform immediately invalidates old token and activates new one.
+	nextPlatA := platform.NewPlatform(platA.ID, platA.Name, nil, nil)
+	nextPlatA.StickyTTLNs = platA.StickyTTLNs
+	nextPlatA.ReverseProxyMissAction = platA.ReverseProxyMissAction
+	nextPlatA.ProxyToken = "tok-plat-a-v2"
+	if err := env.pool.ReplacePlatform(nextPlatA); err != nil {
+		t.Fatalf("ReplacePlatform: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/tok-plat-a/plat/http/example.com/rev-old", nil)
+	w = httptest.NewRecorder()
+	rp.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || w.Header().Get("X-Resin-Error") != "AUTH_FAILED" {
+		t.Fatalf("reverse old token after ReplacePlatform: status=%d err=%q", w.Code, w.Header().Get("X-Resin-Error"))
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/tok-plat-a-v2/plat/http/example.com/rev-new", nil)
+	w = httptest.NewRecorder()
+	rp.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "ok:/rev-new" {
+		t.Fatalf("reverse new token after ReplacePlatform: status=%d body=%q", w.Code, w.Body.String())
+	}
+}

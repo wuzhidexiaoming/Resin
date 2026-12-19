@@ -21,7 +21,7 @@ func TestEndpointRuntimeManager_RemoveReleasesPortBeforeReturn(t *testing.T) {
 		t.Fatalf("release test port: %v", err)
 	}
 
-	manager := newEndpointRuntimeManager("127.0.0.1", "", nil, nil, nil, nil, nil, nil)
+	manager := newEndpointRuntimeManager("127.0.0.1", "", nil, nil, nil, nil, nil, nil, nil)
 	endpoint := model.Endpoint{ID: "custom", Port: port, Enabled: true}
 	if err := manager.ApplyEndpoint(endpoint); err != nil {
 		t.Fatalf("first ApplyEndpoint: %v", err)
@@ -56,7 +56,7 @@ func TestRestorePersistedEndpoints_SkipsDisabledListeners(t *testing.T) {
 		}
 	}
 
-	manager := newEndpointRuntimeManager("127.0.0.1", "", nil, nil, nil, nil, nil, nil)
+	manager := newEndpointRuntimeManager("127.0.0.1", "", nil, nil, nil, nil, nil, nil, nil)
 	if err := restorePersistedEndpoints(engine, manager); err != nil {
 		t.Fatalf("restorePersistedEndpoints: %v", err)
 	}

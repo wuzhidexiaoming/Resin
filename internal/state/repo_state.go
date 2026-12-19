@@ -101,6 +101,11 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 	if err := platform.ValidatePlatformName(p.Name); err != nil {
 		return fmt.Errorf("platform name: %w", err)
 	}
+	if p.ProxyToken != "" {
+		if err := platform.ValidateProxyToken(p.ProxyToken); err != nil {
+			return fmt.Errorf("proxy_token: %w", err)
+		}
+	}
 
 	// Validate strongly-typed filters before persistence.
 	if _, err := platform.CompileRegexFilters(p.RegexFilters); err != nil {
@@ -149,13 +154,14 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 	defer r.mu.Unlock()
 
 	_, err = r.db.Exec(`
-		INSERT INTO platforms (id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
+		INSERT INTO platforms (id, name, proxy_token, sticky_ttl_ns, regex_filters_json, region_filters_json,
 		                       reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
 		                       reverse_proxy_fixed_account_header, allocation_policy,
 		                       passive_circuit_breaker_disabled, updated_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name                     = excluded.name,
+			proxy_token              = excluded.proxy_token,
 			sticky_ttl_ns            = excluded.sticky_ttl_ns,
 			regex_filters_json       = excluded.regex_filters_json,
 			region_filters_json      = excluded.region_filters_json,
@@ -165,7 +171,7 @@ func (r *StateRepo) UpsertPlatform(p model.Platform) error {
 			allocation_policy        = excluded.allocation_policy,
 			passive_circuit_breaker_disabled = excluded.passive_circuit_breaker_disabled,
 			updated_at_ns            = excluded.updated_at_ns
-	`, p.ID, p.Name, p.StickyTTLNs, regexFiltersJSON, regionFiltersJSON,
+	`, p.ID, p.Name, p.ProxyToken, p.StickyTTLNs, regexFiltersJSON, regionFiltersJSON,
 		p.ReverseProxyMissAction, p.ReverseProxyEmptyAccountBehavior, p.ReverseProxyFixedAccountHeader,
 		p.AllocationPolicy, p.PassiveCircuitBreakerDisabled, p.UpdatedAtNs)
 	if err != nil {
@@ -218,9 +224,22 @@ func (r *StateRepo) GetPlatformName(id string) (string, error) {
 	return name, nil
 }
 
+// GetPlatformIdentity returns platform name and proxy_token by ID without decoding filter columns.
+func (r *StateRepo) GetPlatformIdentity(id string) (string, string, error) {
+	row := r.db.QueryRow(`SELECT name, proxy_token FROM platforms WHERE id = ?`, id)
+	var name, proxyToken string
+	if err := row.Scan(&name, &proxyToken); err != nil {
+		if err == sql.ErrNoRows {
+			return "", "", ErrNotFound
+		}
+		return "", "", err
+	}
+	return name, proxyToken, nil
+}
+
 // GetPlatform returns one platform by ID.
 func (r *StateRepo) GetPlatform(id string) (*model.Platform, error) {
-	row := r.db.QueryRow(`SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
+	row := r.db.QueryRow(`SELECT id, name, proxy_token, sticky_ttl_ns, regex_filters_json, region_filters_json,
 			reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
 			reverse_proxy_fixed_account_header, allocation_policy,
 			passive_circuit_breaker_disabled, updated_at_ns
@@ -229,7 +248,7 @@ func (r *StateRepo) GetPlatform(id string) (*model.Platform, error) {
 	var p model.Platform
 	var regexFiltersJSON, regionFiltersJSON string
 	var passiveCircuitBreakerDisabled int
-	if err := row.Scan(&p.ID, &p.Name, &p.StickyTTLNs, &regexFiltersJSON,
+	if err := row.Scan(&p.ID, &p.Name, &p.ProxyToken, &p.StickyTTLNs, &regexFiltersJSON,
 		&regionFiltersJSON, &p.ReverseProxyMissAction, &p.ReverseProxyEmptyAccountBehavior,
 		&p.ReverseProxyFixedAccountHeader, &p.AllocationPolicy, &passiveCircuitBreakerDisabled, &p.UpdatedAtNs); err != nil {
 		if err == sql.ErrNoRows {
@@ -253,7 +272,7 @@ func (r *StateRepo) GetPlatform(id string) (*model.Platform, error) {
 
 // ListPlatforms returns all platforms.
 func (r *StateRepo) ListPlatforms() ([]model.Platform, error) {
-	rows, err := r.db.Query("SELECT id, name, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, updated_at_ns FROM platforms")
+	rows, err := r.db.Query("SELECT id, name, proxy_token, sticky_ttl_ns, regex_filters_json, region_filters_json, reverse_proxy_miss_action, reverse_proxy_empty_account_behavior, reverse_proxy_fixed_account_header, allocation_policy, passive_circuit_breaker_disabled, updated_at_ns FROM platforms")
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +283,7 @@ func (r *StateRepo) ListPlatforms() ([]model.Platform, error) {
 		var p model.Platform
 		var regexFiltersJSON, regionFiltersJSON string
 		var passiveCircuitBreakerDisabled int
-		if err := rows.Scan(&p.ID, &p.Name, &p.StickyTTLNs, &regexFiltersJSON,
+		if err := rows.Scan(&p.ID, &p.Name, &p.ProxyToken, &p.StickyTTLNs, &regexFiltersJSON,
 			&regionFiltersJSON, &p.ReverseProxyMissAction, &p.ReverseProxyEmptyAccountBehavior,
 			&p.ReverseProxyFixedAccountHeader, &p.AllocationPolicy, &passiveCircuitBreakerDisabled, &p.UpdatedAtNs); err != nil {
 			return nil, err

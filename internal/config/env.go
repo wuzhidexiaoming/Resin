@@ -176,14 +176,9 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	}
 	if !hasProxyToken {
 		errs = append(errs, "RESIN_PROXY_TOKEN must be defined. If you intend to use an empty token, please set it explicitly (e.g., RESIN_PROXY_TOKEN=).")
-	} else {
-		if cfg.ProxyToken != "" {
-			if err := ValidateProxyTokenForV1(cfg.ProxyToken); err != nil {
-				errs = append(errs, fmt.Sprintf("RESIN_PROXY_TOKEN: %v", err))
-			}
-		}
-		if cfg.ProxyToken == "api" || cfg.ProxyToken == "healthz" || cfg.ProxyToken == "ui" {
-			errs = append(errs, "RESIN_PROXY_TOKEN must not be reserved keyword: api, healthz, ui")
+	} else if cfg.ProxyToken != "" {
+		if err := ValidateProxyTokenForV1(cfg.ProxyToken); err != nil {
+			errs = append(errs, fmt.Sprintf("RESIN_PROXY_TOKEN: %v", err))
 		}
 	}
 	if cfg.ListenAddress == "" {
@@ -450,18 +445,7 @@ func validatePositive(name string, value int, errs *[]string) {
 	}
 }
 
-const (
-	v1ProxyTokenForbiddenChars   = ".:|/\\@?#%~"
-	v1ProxyTokenForbiddenSpacing = " \t\r\n"
-)
-
 // ValidateProxyTokenForV1 validates proxy token constraints used by auth version V1.
 func ValidateProxyTokenForV1(token string) error {
-	if strings.ContainsAny(token, v1ProxyTokenForbiddenChars) {
-		return fmt.Errorf("must not contain any of %q", v1ProxyTokenForbiddenChars)
-	}
-	if strings.ContainsAny(token, v1ProxyTokenForbiddenSpacing) {
-		return fmt.Errorf("must not contain spaces, tabs, newlines, or carriage returns")
-	}
-	return nil
+	return platform.ValidateProxyToken(token)
 }

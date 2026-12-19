@@ -25,8 +25,9 @@ type GetEntryFunc func(node.Hash) (*node.NodeEntry, bool)
 
 // Platform represents a routing platform with its filtered routable view.
 type Platform struct {
-	ID   string
-	Name string
+	ID         string
+	Name       string
+	ProxyToken string
 
 	// Filter configuration.
 	RegexFilters  node.TagFilter

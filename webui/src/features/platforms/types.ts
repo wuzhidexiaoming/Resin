@@ -5,6 +5,7 @@ export type PlatformAllocationPolicy = "BALANCED" | "PREFER_LOW_LATENCY" | "PREF
 export type Platform = {
   id: string;
   name: string;
+  proxy_token: string;
   sticky_ttl: string;
   regex_filters: string[];
   region_filters: string[];
@@ -26,6 +27,7 @@ export type PageResponse<T> = {
 
 export type PlatformCreateInput = {
   name: string;
+  proxy_token?: string;
   sticky_ttl?: string;
   regex_filters?: string[];
   region_filters?: string[];
@@ -38,6 +40,7 @@ export type PlatformCreateInput = {
 
 export type PlatformUpdateInput = {
   name?: string;
+  proxy_token?: string;
   sticky_ttl?: string;
   regex_filters?: string[];
   region_filters?: string[];

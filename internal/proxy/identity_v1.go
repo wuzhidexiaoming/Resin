@@ -2,9 +2,9 @@ package proxy
 
 import "strings"
 
-// parseV1PlatformAccountIdentity parses V1 identity segment:
+// ParseV1PlatformAccountIdentity parses V1 identity segment:
 // "Platform.Account" (preferred) or "Platform:Account".
-func parseV1PlatformAccountIdentity(identity string) (string, string) {
+func ParseV1PlatformAccountIdentity(identity string) (string, string) {
 	dot := strings.IndexByte(identity, '.')
 	colon := strings.IndexByte(identity, ':')
 	switch {
@@ -19,6 +19,10 @@ func parseV1PlatformAccountIdentity(identity string) (string, string) {
 	default:
 		return identity[:colon], identity[colon+1:]
 	}
+}
+
+func parseV1PlatformAccountIdentity(identity string) (string, string) {
+	return ParseV1PlatformAccountIdentity(identity)
 }
 
 // parseForwardCredentialV1 parses V1 forward credential:
@@ -37,6 +41,14 @@ func parseForwardCredentialV1(credential string) (token string, platform string,
 // parseForwardCredentialV1WhenAuthDisabled parses optional identity when
 // RESIN_AUTH_VERSION=V1 and RESIN_PROXY_TOKEN is empty.
 func parseForwardCredentialV1WhenAuthDisabled(credential string) (platform string, account string) {
+	return parseForwardCredentialV1WhenAuthDisabledWithLookup(credential, nil)
+}
+
+// parseForwardCredentialV1WhenAuthDisabledWithLookup parses optional identity
+// when RESIN_PROXY_TOKEN is empty, recognizing "<platform>:<platform_proxy_token>"
+// (and ":<default_proxy_token>") so copied platform proxy URLs do not pollute
+// account with the platform's custom token.
+func parseForwardCredentialV1WhenAuthDisabledWithLookup(credential string, platLook PlatformLookup) (platform string, account string) {
 	lastColon := strings.LastIndexByte(credential, ':')
 	if lastColon >= 0 {
 		identity := credential[:lastColon]
@@ -44,9 +56,13 @@ func parseForwardCredentialV1WhenAuthDisabled(credential string) (platform strin
 			_, platform, account = parseForwardCredentialV1(credential)
 			return platform, account
 		}
-	}
-	if strings.Count(credential, ":") == 1 {
-		return parseV1PlatformAccountIdentity(credential)
+		if strings.Count(credential, ":") == 1 {
+			right := credential[lastColon+1:]
+			if matchesPlatformProxyToken(platLook, identity, right) {
+				return identity, ""
+			}
+			return parseV1PlatformAccountIdentity(credential)
+		}
 	}
 	_, platform, account = parseForwardCredentialV1(credential)
 	return platform, account

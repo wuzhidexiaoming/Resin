@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { AlertTriangle, ArrowRight, Check, Copy, Eraser, Globe, Plus, RefreshCw, Sparkles, Square, X, Zap } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -18,6 +18,7 @@ import { formatApiErrorMessage } from "../../lib/error-message";
 import { readPageSize, savePageSize } from "../../lib/page-size";
 import { formatDateTime, formatRelativeTime } from "../../lib/time";
 import { listPlatforms } from "../platforms/api";
+import { PlatformTokenDisplay } from "../platforms/PlatformTokenDisplay";
 import {
   ALL_NODES_INDEX_QUERY_KEY,
   ALL_PLATFORMS_QUERY_KEY,
@@ -280,6 +281,320 @@ function regionToFlag(region: string | undefined): string {
   return name ? `${flag} ${code} (${name})` : `${flag} ${code}`;
 }
 
+type NodesTableMeta = {
+  t: ReturnType<typeof useI18n>["t"];
+  headerCheckboxRef: RefObject<HTMLInputElement | null>;
+  allCreatableSelected: boolean;
+  hasBatchProgress: boolean;
+  creatableCount: number;
+  sortBy: NodeSortBy;
+  sortOrder: SortOrder;
+  singleNodeIndex: ReturnType<typeof buildSingleNodeIndex>;
+  selectedHashes: Set<string>;
+  creatingHashes: Set<string>;
+  rowCreateErrors: Record<string, string>;
+  copiedPlatformId: string | null;
+  revealedPlatformIds: Set<string>;
+  isProbePending: (hash: string, action: ProbeAction) => boolean;
+  changeSort: (target: NodeSortBy) => void;
+  toggleSelectAllOnPage: (checked: boolean) => void;
+  toggleSelectNode: (hash: string, checked: boolean) => void;
+  handleCopyPlatformProxy: (platform: Platform) => Promise<void>;
+  handleSingleCreate: (node: NodeSummary) => Promise<void>;
+  setPlatformTokenVisible: (platformId: string, visible: boolean) => void;
+  runProbeEgress: (hash: string) => Promise<void>;
+  runProbeLatency: (hash: string) => Promise<void>;
+};
+
+const nodeColumnHelper = createColumnHelper<NodeSummary>();
+
+const NODE_COLUMNS = [
+  nodeColumnHelper.display({
+    id: "select",
+    header: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      return (
+        <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
+          <input
+            ref={meta.headerCheckboxRef}
+            type="checkbox"
+            className="single-node-checkbox"
+            checked={meta.allCreatableSelected}
+            disabled={meta.hasBatchProgress || meta.creatableCount === 0}
+            aria-label={meta.t("全选当前页可创建节点")}
+            title={meta.t("全选当前页可创建节点")}
+            onChange={(event) => meta.toggleSelectAllOnPage(event.target.checked)}
+          />
+        </div>
+      );
+    },
+    cell: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      const node = info.row.original;
+      const alreadyBound = meta.singleNodeIndex.byNodeHash.has(node.node_hash);
+      const hasTags = collectCandidateTags(node).length > 0;
+      const disabled = meta.hasBatchProgress || alreadyBound || !hasTags;
+      return (
+        <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
+          <input
+            type="checkbox"
+            className="single-node-checkbox"
+            checked={!disabled && meta.selectedHashes.has(node.node_hash)}
+            disabled={disabled}
+            aria-label={meta.t("选择节点 {{name}}", { name: firstTag(node) })}
+            title={
+              alreadyBound
+                ? meta.t("该节点已有专属平台")
+                : !hasTags
+                  ? meta.t("节点缺少可用标签")
+                  : meta.t("选择节点 {{name}}", { name: firstTag(node) })
+            }
+            onChange={(event) => meta.toggleSelectNode(node.node_hash, event.target.checked)}
+          />
+        </div>
+      );
+    },
+  }),
+  nodeColumnHelper.accessor((row) => firstTag(row), {
+    id: "tag",
+    header: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      return (
+        <button type="button" className="table-sort-btn" onClick={() => meta.changeSort("tag")}>
+          {meta.t("节点名")}
+          <span>{sortIndicator(meta.sortBy === "tag", meta.sortOrder)}</span>
+        </button>
+      );
+    },
+    cell: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      const node = info.row.original;
+      const relayName = node.relay_node_tag || node.relay_node_hash;
+      return (
+        <div className="nodes-tag-cell">
+          <span title={info.getValue() as string}>{info.getValue() as string}</span>
+          {node.chain_proxy && (
+            <small title={relayName || meta.t("未分配")}>
+              {meta.t("线路：")}
+              {relayName || <em>{meta.t("未分配")}</em>}
+            </small>
+          )}
+        </div>
+      );
+    },
+  }),
+  nodeColumnHelper.accessor("region", {
+    header: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      return (
+        <button type="button" className="table-sort-btn" onClick={() => meta.changeSort("region")}>
+          {meta.t("区域")}
+          <span>{sortIndicator(meta.sortBy === "region", meta.sortOrder)}</span>
+        </button>
+      );
+    },
+    cell: (info) => {
+      const val = regionToFlag(info.getValue());
+      return (
+        <div style={{ maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={val}>
+          {val}
+        </div>
+      );
+    },
+  }),
+  nodeColumnHelper.accessor("egress_ip", {
+    header: (info) => (info.table.options.meta as NodesTableMeta).t("出口 IP"),
+    cell: (info) => {
+      const val = info.getValue() || "-";
+      return (
+        <div style={{ maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={val}>
+          {val}
+        </div>
+      );
+    },
+  }),
+  nodeColumnHelper.display({
+    id: "reference_latency_ms",
+    header: (info) => (info.table.options.meta as NodesTableMeta).t("参考延迟"),
+    cell: (info) => {
+      const node = info.row.original;
+      const latencyMs = displayableReferenceLatencyMs(node);
+      if (latencyMs === null) {
+        return "-";
+      }
+      return (
+        <span style={{ color: referenceLatencyColor(latencyMs), fontWeight: 600 }}>
+          {formatLatency(latencyMs)}
+        </span>
+      );
+    },
+  }),
+  nodeColumnHelper.accessor("last_latency_probe_attempt", {
+    header: (info) => (info.table.options.meta as NodesTableMeta).t("上次探测"),
+    cell: (info) => formatRelativeTime(info.getValue()),
+  }),
+  nodeColumnHelper.accessor("failure_count", {
+    header: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      return (
+        <button type="button" className="table-sort-btn" onClick={() => meta.changeSort("failure_count")}>
+          {meta.t("连续失败")}
+          <span>{sortIndicator(meta.sortBy === "failure_count", meta.sortOrder)}</span>
+        </button>
+      );
+    },
+    cell: (info) => {
+      const node = info.row.original;
+      return !node.has_outbound ? "-" : node.failure_count;
+    },
+  }),
+  nodeColumnHelper.display({
+    id: "status",
+    header: (info) => (info.table.options.meta as NodesTableMeta).t("状态"),
+    cell: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      const node = info.row.original;
+      const status = getNodeDisplayStatus(node);
+      if (status === "disabled") return <Badge variant="neutral">{meta.t("禁用")}</Badge>;
+      if (status === "error") return <Badge variant="danger">{meta.t("错误")}</Badge>;
+      if (status === "pending_test") return <Badge variant="muted">{meta.t("待测")}</Badge>;
+      if (status === "circuit_open") return <Badge variant="warning">{meta.t("熔断")}</Badge>;
+      return <Badge variant="success">{meta.t("健康")}</Badge>;
+    },
+  }),
+  nodeColumnHelper.accessor("created_at", {
+    header: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      return (
+        <button type="button" className="table-sort-btn" onClick={() => meta.changeSort("created_at")}>
+          {meta.t("创建时间")}
+          <span>{sortIndicator(meta.sortBy === "created_at", meta.sortOrder)}</span>
+        </button>
+      );
+    },
+    cell: (info) => {
+      const val = formatDateTime(info.getValue());
+      if (val === "-") return val;
+      const parts = val.split(" ");
+      if (parts.length >= 2) {
+        return (
+          <div className="logs-cell-stack">
+            <span>{parts[0]}</span>
+            <small>{parts.slice(1).join(" ")}</small>
+          </div>
+        );
+      }
+      return val;
+    },
+  }),
+  nodeColumnHelper.display({
+    id: "single_node_platform",
+    header: (info) => (info.table.options.meta as NodesTableMeta).t("专属平台"),
+    cell: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      const node = info.row.original;
+      const boundPlatforms = meta.singleNodeIndex.byNodeHash.get(node.node_hash) ?? [];
+      const primaryPlatform = boundPlatforms[0] ?? null;
+      const isCreating = meta.creatingHashes.has(node.node_hash);
+      const createError = meta.rowCreateErrors[node.node_hash];
+      const hasTags = collectCandidateTags(node).length > 0;
+
+      return (
+        <div className="nodes-single-platform-cell" onClick={(event) => event.stopPropagation()}>
+          {primaryPlatform ? (
+            <>
+              <div className="single-node-bound-row">
+                <Link
+                  to={`/platforms/${primaryPlatform.id}`}
+                  className="single-node-platform-link"
+                  title={meta.t("打开平台 {{name}} 详情", { name: primaryPlatform.name })}
+                >
+                  {primaryPlatform.name}
+                </Link>
+                {boundPlatforms.length > 1 ? (
+                  <Badge variant="muted" title={boundPlatforms.map((p) => p.name).join(", ")}>
+                    +{boundPlatforms.length - 1}
+                  </Badge>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="single-node-copy-btn"
+                  aria-label={meta.t("复制 {{name}} 代理", { name: primaryPlatform.name })}
+                  title={meta.t("复制 {{name}} 代理", { name: primaryPlatform.name })}
+                  onClick={() => void meta.handleCopyPlatformProxy(primaryPlatform)}
+                >
+                  {meta.copiedPlatformId === primaryPlatform.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                </Button>
+              </div>
+              <PlatformTokenDisplay
+                key={primaryPlatform.id}
+                token={primaryPlatform.proxy_token}
+                variant="compact"
+                platformName={primaryPlatform.name}
+                visible={meta.revealedPlatformIds.has(primaryPlatform.id)}
+                onVisibleChange={(visible) => meta.setPlatformTokenVisible(primaryPlatform.id, visible)}
+                className="single-node-table-token"
+              />
+            </>
+          ) : hasTags ? (
+            <div className="single-node-create-wrap">
+              <Button
+                size="sm"
+                variant="secondary"
+                className="single-node-create-btn"
+                disabled={meta.hasBatchProgress || isCreating}
+                onClick={() => void meta.handleSingleCreate(node)}
+                title={meta.t("为该节点创建单节点专属平台")}
+              >
+                <Plus size={13} aria-hidden="true" />
+                {isCreating ? meta.t("创建中...") : meta.t("建平台")}
+              </Button>
+              {createError ? (
+                <span className="single-node-inline-error" title={createError}>
+                  {createError}
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <span className="nodes-empty-cell">-</span>
+          )}
+        </div>
+      );
+    },
+  }),
+  nodeColumnHelper.display({
+    id: "actions",
+    header: (info) => (info.table.options.meta as NodesTableMeta).t("操作"),
+    cell: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      const node = info.row.original;
+      return (
+        <div className="subscriptions-row-actions" onClick={(event) => event.stopPropagation()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            title={meta.t("触发出口探测")}
+            onClick={() => void meta.runProbeEgress(node.node_hash)}
+            disabled={meta.isProbePending(node.node_hash, "egress")}
+          >
+            <Globe size={14} />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            title={meta.t("触发延迟探测")}
+            onClick={() => void meta.runProbeLatency(node.node_hash)}
+            disabled={meta.isProbePending(node.node_hash, "latency")}
+          >
+            <Zap size={14} />
+          </Button>
+        </div>
+      );
+    },
+  }),
+];
+
 export function NodesPage() {
   const { locale, t } = useI18n();
   const location = useLocation();
@@ -301,6 +616,7 @@ export function NodesPage() {
   const [creatingHashes, setCreatingHashes] = useState<Set<string>>(() => new Set());
   const [rowCreateErrors, setRowCreateErrors] = useState<Record<string, string>>({});
   const [copiedPlatformId, setCopiedPlatformId] = useState<string | null>(null);
+  const [revealedPlatformIds, setRevealedPlatformIds] = useState<Set<string>>(() => new Set());
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; stopping: boolean } | null>(null);
   const { toasts, showToast, dismissToast } = useToast();
   const pendingEgressHashesRef = useRef<Set<string>>(new Set());
@@ -313,7 +629,7 @@ export function NodesPage() {
 
   const queryClient = useQueryClient();
 
-  const allRegions = useMemo(() => getAllRegions(), [locale]);
+  const allRegions = useMemo(() => getAllRegions(locale), [locale]);
 
   const envQuery = useQuery({
     queryKey: ["system-env-config"],
@@ -507,6 +823,7 @@ export function NodesPage() {
     const value = buildSingleNodeProxyString({
       platformName: platform.name,
       format: copyFormat,
+      proxyToken: platform.proxy_token,
       proxyTokenSet,
       publicProxyHost,
       fallbackPort: resinPort,
@@ -862,6 +1179,22 @@ export function NodesPage() {
     setPage(0);
   };
 
+  const setPlatformTokenVisible = (platformId: string, visible: boolean) => {
+    setRevealedPlatformIds((prev) => {
+      const has = prev.has(platformId);
+      if (visible === has) {
+        return prev;
+      }
+      const next = new Set(prev);
+      if (visible) {
+        next.add(platformId);
+      } else {
+        next.delete(platformId);
+      }
+      return next;
+    });
+  };
+
   const changePageSize = (next: number) => {
     savePageSize("nodes", next);
     setPageSize(next);
@@ -869,263 +1202,30 @@ export function NodesPage() {
     setPage(0);
   };
 
-  const col = createColumnHelper<NodeSummary>();
-
-  const nodeColumns = [
-    col.display({
-      id: "select",
-      header: () => (
-        <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
-          <input
-            ref={headerCheckboxRef}
-            type="checkbox"
-            className="single-node-checkbox"
-            checked={allCreatableSelected}
-            disabled={Boolean(batchProgress) || creatableNodesOnPage.length === 0}
-            aria-label={t("全选当前页可创建节点")}
-            title={t("全选当前页可创建节点")}
-            onChange={(event) => toggleSelectAllOnPage(event.target.checked)}
-          />
-        </div>
-      ),
-      cell: (info) => {
-        const node = info.row.original;
-        const alreadyBound = singleNodeIndex.byNodeHash.has(node.node_hash);
-        const hasTags = collectCandidateTags(node).length > 0;
-        const disabled = Boolean(batchProgress) || alreadyBound || !hasTags;
-        return (
-          <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
-            <input
-              type="checkbox"
-              className="single-node-checkbox"
-              checked={!disabled && selectedHashes.has(node.node_hash)}
-              disabled={disabled}
-              aria-label={t("选择节点 {{name}}", { name: firstTag(node) })}
-              title={
-                alreadyBound
-                  ? t("该节点已有专属平台")
-                  : !hasTags
-                    ? t("节点缺少可用标签")
-                    : t("选择节点 {{name}}", { name: firstTag(node) })
-              }
-              onChange={(event) => toggleSelectNode(node.node_hash, event.target.checked)}
-            />
-          </div>
-        );
-      },
-    }),
-    col.accessor((row) => firstTag(row), {
-      id: "tag",
-      header: () => (
-        <button type="button" className="table-sort-btn" onClick={() => changeSort("tag")}>
-          {t("节点名")}
-          <span>{sortIndicator(sortBy === "tag", sortOrder)}</span>
-        </button>
-      ),
-      cell: (info) => {
-        const node = info.row.original;
-        const relayName = node.relay_node_tag || node.relay_node_hash;
-        return (
-          <div className="nodes-tag-cell">
-            <span title={info.getValue() as string}>{info.getValue() as string}</span>
-            {node.chain_proxy && (
-              <small title={relayName || t("未分配")}>
-                {t("线路：")}
-                {relayName || <em>{t("未分配")}</em>}
-              </small>
-            )}
-          </div>
-        );
-      },
-    }),
-    col.accessor("region", {
-      header: () => (
-        <button type="button" className="table-sort-btn" onClick={() => changeSort("region")}>
-          {t("区域")}
-          <span>{sortIndicator(sortBy === "region", sortOrder)}</span>
-        </button>
-      ),
-      cell: (info) => {
-        const val = regionToFlag(info.getValue());
-        return (
-          <div style={{ maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={val}>
-            {val}
-          </div>
-        );
-      },
-    }),
-    col.accessor("egress_ip", {
-      header: t("出口 IP"),
-      cell: (info) => {
-        const val = info.getValue() || "-";
-        return (
-          <div style={{ maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={val}>
-            {val}
-          </div>
-        );
-      },
-    }),
-    col.display({
-      id: "reference_latency_ms",
-      header: t("参考延迟"),
-      cell: (info) => {
-        const node = info.row.original;
-        const latencyMs = displayableReferenceLatencyMs(node);
-        if (latencyMs === null) {
-          return "-";
-        }
-        return (
-          <span style={{ color: referenceLatencyColor(latencyMs), fontWeight: 600 }}>
-            {formatLatency(latencyMs)}
-          </span>
-        );
-      },
-    }),
-    col.accessor("last_latency_probe_attempt", {
-      header: t("上次探测"),
-      cell: (info) => formatRelativeTime(info.getValue()),
-    }),
-    col.accessor("failure_count", {
-      header: () => (
-        <button type="button" className="table-sort-btn" onClick={() => changeSort("failure_count")}>
-          {t("连续失败")}
-          <span>{sortIndicator(sortBy === "failure_count", sortOrder)}</span>
-        </button>
-      ),
-      cell: (info) => {
-        const node = info.row.original;
-        return !node.has_outbound ? "-" : node.failure_count;
-      },
-    }),
-    col.display({
-      id: "status",
-      header: t("状态"),
-      cell: (info) => {
-        const node = info.row.original;
-        const status = getNodeDisplayStatus(node);
-        if (status === "disabled") return <Badge variant="neutral">{t("禁用")}</Badge>;
-        if (status === "error") return <Badge variant="danger">{t("错误")}</Badge>;
-        if (status === "pending_test") return <Badge variant="muted">{t("待测")}</Badge>;
-        if (status === "circuit_open") return <Badge variant="warning">{t("熔断")}</Badge>;
-        return <Badge variant="success">{t("健康")}</Badge>;
-      },
-    }),
-    col.accessor("created_at", {
-      header: () => (
-        <button type="button" className="table-sort-btn" onClick={() => changeSort("created_at")}>
-          {t("创建时间")}
-          <span>{sortIndicator(sortBy === "created_at", sortOrder)}</span>
-        </button>
-      ),
-      cell: (info) => {
-        const val = formatDateTime(info.getValue());
-        if (val === "-") return val;
-        const parts = val.split(" ");
-        if (parts.length >= 2) {
-          return (
-            <div className="logs-cell-stack">
-              <span>{parts[0]}</span>
-              <small>{parts.slice(1).join(" ")}</small>
-            </div>
-          );
-        }
-        return val;
-      },
-    }),
-    col.display({
-      id: "single_node_platform",
-      header: t("专属平台"),
-      cell: (info) => {
-        const node = info.row.original;
-        const boundPlatforms = singleNodeIndex.byNodeHash.get(node.node_hash) ?? [];
-        const primaryPlatform = boundPlatforms[0] ?? null;
-        const isCreating = creatingHashes.has(node.node_hash);
-        const createError = rowCreateErrors[node.node_hash];
-        const hasTags = collectCandidateTags(node).length > 0;
-
-        return (
-          <div className="nodes-single-platform-cell" onClick={(event) => event.stopPropagation()}>
-            {primaryPlatform ? (
-              <div className="single-node-bound-row">
-                <Link
-                  to={`/platforms/${primaryPlatform.id}`}
-                  className="single-node-platform-link"
-                  title={t("打开平台 {{name}} 详情", { name: primaryPlatform.name })}
-                >
-                  {primaryPlatform.name}
-                </Link>
-                {boundPlatforms.length > 1 ? (
-                  <Badge variant="muted" title={boundPlatforms.map((p) => p.name).join(", ")}>
-                    +{boundPlatforms.length - 1}
-                  </Badge>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="single-node-copy-btn"
-                  aria-label={t("复制 {{name}} 代理", { name: primaryPlatform.name })}
-                  title={t("复制 {{name}} 代理", { name: primaryPlatform.name })}
-                  onClick={() => void handleCopyPlatformProxy(primaryPlatform)}
-                >
-                  {copiedPlatformId === primaryPlatform.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                </Button>
-              </div>
-            ) : hasTags ? (
-              <div className="single-node-create-wrap">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="single-node-create-btn"
-                  disabled={Boolean(batchProgress) || isCreating}
-                  onClick={() => void handleSingleCreate(node)}
-                  title={t("为该节点创建单节点专属平台")}
-                >
-                  <Plus size={13} aria-hidden="true" />
-                  {isCreating ? t("创建中...") : t("建平台")}
-                </Button>
-                {createError ? (
-                  <span className="single-node-inline-error" title={createError}>
-                    {createError}
-                  </span>
-                ) : null}
-              </div>
-            ) : (
-              <span className="nodes-empty-cell">-</span>
-            )}
-          </div>
-        );
-      },
-    }),
-    col.display({
-      id: "actions",
-      header: t("操作"),
-      cell: (info) => {
-        const node = info.row.original;
-        return (
-          <div className="subscriptions-row-actions" onClick={(event) => event.stopPropagation()}>
-            <Button
-              size="sm"
-              variant="ghost"
-              title={t("触发出口探测")}
-              onClick={() => void runProbeEgress(node.node_hash)}
-              disabled={isProbePending(node.node_hash, "egress")}
-            >
-              <Globe size={14} />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              title={t("触发延迟探测")}
-              onClick={() => void runProbeLatency(node.node_hash)}
-              disabled={isProbePending(node.node_hash, "latency")}
-            >
-              <Zap size={14} />
-            </Button>
-          </div>
-        );
-      },
-    }),
-  ];
+  const tableMeta: NodesTableMeta = {
+    t,
+    headerCheckboxRef,
+    allCreatableSelected,
+    hasBatchProgress: Boolean(batchProgress),
+    creatableCount: creatableNodesOnPage.length,
+    sortBy,
+    sortOrder,
+    singleNodeIndex,
+    selectedHashes,
+    creatingHashes,
+    rowCreateErrors,
+    copiedPlatformId,
+    revealedPlatformIds,
+    isProbePending,
+    changeSort,
+    toggleSelectAllOnPage,
+    toggleSelectNode,
+    handleCopyPlatformProxy,
+    handleSingleCreate,
+    setPlatformTokenVisible,
+    runProbeEgress,
+    runProbeLatency,
+  };
 
   return (
     <section className="nodes-page">
@@ -1367,7 +1467,8 @@ export function NodesPage() {
         {nodes.length ? (
           <DataTable
             data={nodes}
-            columns={nodeColumns}
+            columns={NODE_COLUMNS}
+            meta={tableMeta}
             onRowClick={(node) => openDrawer(node.node_hash)}
             getRowId={(node) => node.node_hash}
           />
@@ -1514,22 +1615,29 @@ export function NodesPage() {
                   <h4>{t("运维操作")}</h4>
                 </div>
                 <div className="platform-ops-list">
-                  <div className="platform-op-item">
-                    <div className="platform-op-copy">
-                      <h5>{t("单节点专属平台")}</h5>
-                      <p className="platform-op-hint">
-                        {(() => {
-                          const bound = singleNodeIndex.byNodeHash.get(detailNode.node_hash)?.[0] ?? null;
-                          return bound
-                            ? t("已映射专属平台：{{name}}", { name: bound.name })
-                            : t("创建一个只固定映射到当前节点的专属平台（默认禁用请求失败熔断）。");
-                        })()}
-                      </p>
-                    </div>
-                    {(() => {
-                      const bound = singleNodeIndex.byNodeHash.get(detailNode.node_hash)?.[0] ?? null;
-                      if (bound) {
-                        return (
+                  {(() => {
+                    const bound = singleNodeIndex.byNodeHash.get(detailNode.node_hash)?.[0] ?? null;
+                    return (
+                      <div className="platform-op-item platform-op-item-single-node">
+                        <div className="platform-op-copy">
+                          <h5>{t("单节点专属平台")}</h5>
+                          <p className="platform-op-hint">
+                            {bound
+                              ? t("已映射专属平台：{{name}}", { name: bound.name })
+                              : t("创建一个只固定映射到当前节点的专属平台（默认禁用请求失败熔断）。")}
+                          </p>
+                          {bound ? (
+                            <PlatformTokenDisplay
+                              key={bound.id}
+                              token={bound.proxy_token}
+                              variant="default"
+                              label={t("专属 Token")}
+                              platformName={bound.name}
+                              className="single-node-drawer-token"
+                            />
+                          ) : null}
+                        </div>
+                        {bound ? (
                           <div className="single-node-drawer-actions">
                             <Button
                               size="sm"
@@ -1543,23 +1651,22 @@ export function NodesPage() {
                               {t("查看平台")}
                             </Link>
                           </div>
-                        );
-                      }
-                      return (
-                        <Button
-                          variant="secondary"
-                          onClick={() => void handleSingleCreate(detailNode)}
-                          disabled={
-                            Boolean(batchProgress) ||
-                            creatingHashes.has(detailNode.node_hash) ||
-                            collectCandidateTags(detailNode).length === 0
-                          }
-                        >
-                          {creatingHashes.has(detailNode.node_hash) ? t("创建中...") : t("创建专属平台")}
-                        </Button>
-                      );
-                    })()}
-                  </div>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            onClick={() => void handleSingleCreate(detailNode)}
+                            disabled={
+                              Boolean(batchProgress) ||
+                              creatingHashes.has(detailNode.node_hash) ||
+                              collectCandidateTags(detailNode).length === 0
+                            }
+                          >
+                            {creatingHashes.has(detailNode.node_hash) ? t("创建中...") : t("创建专属平台")}
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="platform-op-item">
                     <div className="platform-op-copy">
                       <h5>{t("出口探测")}</h5>

@@ -1,9 +1,10 @@
-import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
+import { type ColumnDef, flexRender, getCoreRowModel, type TableMeta, useReactTable } from "@tanstack/react-table";
 
 type DataTableProps<T> = {
     data: T[];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     columns: ColumnDef<T, any>[];
+    meta?: TableMeta<T>;
     onRowClick?: (row: T) => void;
     selectedRowId?: string;
     getRowId?: (row: T) => string;
@@ -14,6 +15,7 @@ type DataTableProps<T> = {
 export function DataTable<T>({
     data,
     columns,
+    meta,
     onRowClick,
     selectedRowId,
     getRowId,
@@ -25,6 +27,7 @@ export function DataTable<T>({
     const table = useReactTable({
         data,
         columns,
+        meta,
         getCoreRowModel: getCoreRowModel(),
         getRowId,
     });

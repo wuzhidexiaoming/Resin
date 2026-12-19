@@ -443,9 +443,15 @@ func ensureDefaultPlatform(
 		return nil
 	}
 
+	proxyToken, err := platform.GenerateProxyToken()
+	if err != nil {
+		return fmt.Errorf("generate default platform proxy token: %w", err)
+	}
+
 	defaultPlatform := model.Platform{
 		ID:                               platform.DefaultPlatformID,
 		Name:                             platform.DefaultPlatformName,
+		ProxyToken:                       proxyToken,
 		StickyTTLNs:                      int64(envCfg.DefaultPlatformStickyTTL),
 		RegexFilters:                     append([]string(nil), envCfg.DefaultPlatformRegexFilters...),
 		RegionFilters:                    append([]string(nil), envCfg.DefaultPlatformRegionFilters...),

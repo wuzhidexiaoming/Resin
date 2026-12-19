@@ -1,39 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Info } from "lucide-react";
-import { useMemo, useState } from "react";
+import { AlertTriangle, Check, Copy, Info } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { useI18n } from "../../i18n";
 import { getEnvConfig } from "../systemConfig/api";
+import { PlatformTokenDisplay } from "./PlatformTokenDisplay";
 import {
+  copyTextToClipboard,
   normalizeProxyHostInput,
   readStoredProxyHost,
   resolveEffectiveProxyHost,
   saveStoredProxyHost,
 } from "./singleNodePlatform";
 
-const PROXY_TOKEN_STORAGE_KEY = "resin_proxy_token";
 const TOKEN_PLACEHOLDER = "<token>";
+const MASKED_TOKEN_PREVIEW = "••••••••";
 
 type ProxyEndpoint = { scheme: string; host: string };
-
-function loadStoredProxyToken(): string {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  return window.localStorage.getItem(PROXY_TOKEN_STORAGE_KEY) ?? "";
-}
-
-function persistProxyToken(value: string): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  if (value) {
-    window.localStorage.setItem(PROXY_TOKEN_STORAGE_KEY, value);
-  } else {
-    window.localStorage.removeItem(PROXY_TOKEN_STORAGE_KEY);
-  }
-}
 
 function formatHostWithPort(hostname: string, port: number): string {
   const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
@@ -87,10 +71,13 @@ function currentScheme(): string {
   return window.location.protocol.replace(/:$/, "");
 }
 
-// Encode a URL segment/userinfo component, but keep the literal <token>
-// placeholder readable so users can see where to paste the real token.
+// Encode a URL segment/userinfo component, but keep literal placeholder
+// and display mask readable instead of percent-encoding them.
 function encodeSegment(value: string): string {
-  return value === TOKEN_PLACEHOLDER ? value : encodeURIComponent(value);
+  if (value === TOKEN_PLACEHOLDER || value === MASKED_TOKEN_PREVIEW) {
+    return value;
+  }
+  return encodeURIComponent(value);
 }
 
 function shellQuote(value: string): string {
@@ -119,37 +106,117 @@ function parseTarget(raw: string): ParsedTarget | null {
   return { protocol, rest: `${url.host}${path}${url.search}` };
 }
 
+type AccessUrls = {
+  httpForward: string;
+  socksForward: string;
+  reverseUrl: string;
+  curlForward: string;
+  curlReverse: string;
+};
+
+function buildAccessUrls(params: {
+  platformName: string;
+  account: string;
+  tokenValue: string;
+  proxyTokenSet: boolean;
+  forwardHost: string;
+  reverseHost: string;
+  scheme: string;
+  parsedTarget: ParsedTarget | null;
+}): AccessUrls {
+  const { platformName, account, tokenValue, proxyTokenSet, forwardHost, reverseHost, scheme, parsedTarget } = params;
+  const platform = platformName.trim() || "Default";
+  const acc = account.trim();
+  const sep = ".";
+
+  const identityRaw = acc ? `${platform}${sep}${acc}` : platform;
+  const identityEnc = acc
+    ? `${encodeSegment(platform)}${sep}${encodeSegment(acc)}`
+    : encodeSegment(platform);
+
+  const forwardToken = tokenValue || (proxyTokenSet ? TOKEN_PLACEHOLDER : "");
+  const forwardCredential = forwardToken ? `${identityRaw}:${forwardToken}` : identityRaw;
+  const userInfo = forwardToken ? `${identityEnc}:${encodeSegment(forwardToken)}` : identityEnc;
+
+  const httpForward = `http://${userInfo}@${forwardHost}`;
+  const socksForward = `socks5h://${userInfo}@${forwardHost}`;
+
+  const reverseTokenSeg = tokenValue
+    ? encodeSegment(tokenValue)
+    : proxyTokenSet
+      ? TOKEN_PLACEHOLDER
+      : "";
+  const reverseUrl = parsedTarget
+    ? `${scheme}://${reverseHost}/${reverseTokenSeg}/${identityEnc}/${parsedTarget.protocol}/${parsedTarget.rest}`
+    : "";
+
+  const curlForward = [
+    "curl",
+    "-x",
+    shellQuote(`http://${forwardHost}`),
+    "-U",
+    shellQuote(forwardCredential),
+    shellQuote("https://api.ipify.org"),
+  ].join(" ");
+  const curlReverse = reverseUrl ? `curl ${shellQuote(reverseUrl)}` : "";
+
+  return { httpForward, socksForward, reverseUrl, curlForward, curlReverse };
+}
+
 type CopyFieldProps = {
   label: string;
-  value: string;
+  displayValue: string;
+  copyValue: string;
   hint?: string;
   copyLabel: string;
   copiedLabel: string;
+  failedLabel: string;
 };
 
-function CopyField({ label, value, hint, copyLabel, copiedLabel }: CopyFieldProps) {
-  const [copied, setCopied] = useState(false);
+function CopyField({
+  label,
+  displayValue,
+  copyValue,
+  hint,
+  copyLabel,
+  copiedLabel,
+  failedLabel,
+}: CopyFieldProps) {
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const [announcement, setAnnouncement] = useState("");
+  const timerRef = useRef<number | null>(null);
+  const lastAnnouncementRef = useRef("");
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const area = document.createElement("textarea");
-        area.value = value;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        document.body.removeChild(area);
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
     }
+    const ok = await copyTextToClipboard(copyValue);
+    setCopyStatus(ok ? "copied" : "failed");
+
+    let message = ok ? copiedLabel : failedLabel;
+    if (message === lastAnnouncementRef.current) {
+      message += "\u00A0";
+    }
+    lastAnnouncementRef.current = message;
+    setAnnouncement(message);
+
+    timerRef.current = window.setTimeout(() => {
+      setCopyStatus("idle");
+      setAnnouncement("");
+    }, 1500);
   };
+
+  const buttonText =
+    copyStatus === "copied" ? copiedLabel : copyStatus === "failed" ? failedLabel : copyLabel;
 
   return (
     <div className="platform-access-field">
@@ -158,18 +225,30 @@ function CopyField({ label, value, hint, copyLabel, copiedLabel }: CopyFieldProp
         {hint ? <span className="platform-access-field-hint">{hint}</span> : null}
       </div>
       <div className="platform-access-field-body">
-        <code className="platform-access-value" title={value}>
-          {value}
+        <code className="platform-access-value" title={displayValue}>
+          {displayValue}
         </code>
         <Button
           variant="secondary"
           size="sm"
+          aria-label={`${buttonText} ${label}`}
+          data-copied={copyStatus === "copied" ? "" : undefined}
+          data-failed={copyStatus === "failed" ? "" : undefined}
           onClick={() => void handleCopy()}
           className="platform-access-copy-btn"
         >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-          {copied ? copiedLabel : copyLabel}
+          {copyStatus === "copied" ? (
+            <Check size={14} aria-hidden="true" />
+          ) : copyStatus === "failed" ? (
+            <AlertTriangle size={14} aria-hidden="true" />
+          ) : (
+            <Copy size={14} aria-hidden="true" />
+          )}
+          {buttonText}
         </Button>
+        <span className="visually-hidden" role="status" aria-live="polite">
+          {announcement}
+        </span>
       </div>
     </div>
   );
@@ -177,12 +256,13 @@ function CopyField({ label, value, hint, copyLabel, copiedLabel }: CopyFieldProp
 
 type PlatformAccessPanelProps = {
   platformName: string;
+  platformToken: string;
 };
 
-export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) {
+export function PlatformAccessPanel({ platformName, platformToken }: PlatformAccessPanelProps) {
   const { t } = useI18n();
   const [account, setAccount] = useState("");
-  const [token, setToken] = useState(loadStoredProxyToken);
+  const [tokenVisible, setTokenVisible] = useState(false);
   const [proxyHostOverride, setProxyHostOverride] = useState(readStoredProxyHost);
   const [target, setTarget] = useState("https://api.ipify.org");
 
@@ -204,67 +284,60 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
   });
   const reverseHost = endpoint.host;
   const scheme = endpoint.scheme;
-
-  const handleTokenChange = (value: string) => {
-    setToken(value);
-    persistProxyToken(value.trim());
-  };
+  const trimmedPlatformToken = platformToken.trim();
 
   const handleProxyHostChange = (value: string) => {
     setProxyHostOverride(value);
     saveStoredProxyHost(value);
   };
 
-  const urls = useMemo(() => {
-    const platform = platformName.trim() || "Default";
-    const acc = account.trim();
-    const tokenRaw = proxyTokenSet ? token.trim() : "";
-    const sep = ".";
+  const { copyUrls, displayUrls } = useMemo(() => {
+    const parsedTarget = parseTarget(target);
+    const shared = {
+      platformName,
+      account,
+      proxyTokenSet,
+      forwardHost,
+      reverseHost,
+      scheme,
+      parsedTarget,
+    };
 
-    // Raw identity/credential are used verbatim for the curl -U value.
-    const identityRaw = acc ? `${platform}${sep}${acc}` : platform;
-    // Encoded identity is reused for URL userinfo and reverse path segment.
-    const identityEnc = acc
-      ? `${encodeSegment(platform)}${sep}${encodeSegment(acc)}`
-      : encodeSegment(platform);
-    // forward token: literal placeholder only when auth is enabled but unset.
-    const forwardToken = tokenRaw || (proxyTokenSet ? TOKEN_PLACEHOLDER : "");
+    const realUrls = buildAccessUrls({
+      ...shared,
+      tokenValue: trimmedPlatformToken,
+    });
 
-    const forwardCredential = forwardToken ? `${identityRaw}:${forwardToken}` : identityRaw;
-    const userInfo = forwardToken ? `${identityEnc}:${encodeSegment(forwardToken)}` : identityEnc;
+    const maskedUrls =
+      trimmedPlatformToken && !tokenVisible
+        ? buildAccessUrls({
+            ...shared,
+            tokenValue: MASKED_TOKEN_PREVIEW,
+          })
+        : realUrls;
 
-    const httpForward = `http://${userInfo}@${forwardHost}`;
-    const socksForward = `socks5h://${userInfo}@${forwardHost}`;
-
-    const reverseTokenSeg = proxyTokenSet ? encodeSegment(tokenRaw || TOKEN_PLACEHOLDER) : "";
-    const parsed = parseTarget(target);
-    const reverseUrl = parsed
-      ? `${scheme}://${reverseHost}/${reverseTokenSeg}/${identityEnc}/${parsed.protocol}/${parsed.rest}`
-      : "";
-
-    const curlForward = [
-      "curl",
-      "-x",
-      shellQuote(`http://${forwardHost}`),
-      "-U",
-      shellQuote(forwardCredential),
-      shellQuote("https://api.ipify.org"),
-    ].join(" ");
-    const curlReverse = reverseUrl ? `curl ${shellQuote(reverseUrl)}` : "";
-
-    return { httpForward, socksForward, reverseUrl, curlForward, curlReverse };
-  }, [platformName, account, token, proxyTokenSet, forwardHost, reverseHost, scheme, target]);
+    return { copyUrls: realUrls, displayUrls: maskedUrls };
+  }, [
+    platformName,
+    account,
+    trimmedPlatformToken,
+    tokenVisible,
+    proxyTokenSet,
+    forwardHost,
+    reverseHost,
+    scheme,
+    target,
+  ]);
 
   const copyLabel = t("复制");
   const copiedLabel = t("已复制");
-  const tokenMissing = proxyTokenSet && !token.trim();
-  const tokenInputValue = proxyTokenSet ? token : "";
+  const failedLabel = t("复制失败");
 
   return (
     <section className="platform-detail-tabpanel platform-access-section">
       <div className="platform-drawer-section-head">
         <h4>{t("接入方式")}</h4>
-        <p>{t("填写账号与代理 token，一键复制正向/反向代理地址。")}</p>
+        <p>{t("使用当前平台专属 Token，一键复制正向/反向代理地址。")}</p>
       </div>
 
       <div className="platform-access-inputs">
@@ -281,35 +354,34 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
         </div>
 
         <div className="field-group">
-          <label className="field-label field-label-with-info" htmlFor="access-token">
-            <span>{t("代理 token")}</span>
+          <span className="field-label field-label-with-info">
+            <span>{t("平台专属 Token")}</span>
             <span
               className="subscription-info-icon"
-              title={t("即后端 RESIN_PROXY_TOKEN。仅保存在浏览器本地，不会上传服务器。")}
-              aria-label={t("即后端 RESIN_PROXY_TOKEN。仅保存在浏览器本地，不会上传服务器。")}
+              title={t("每个平台自动生成的独立访问凭证，仅对当前平台生效。点击眼睛图标可明文查看。")}
+              aria-label={t("每个平台自动生成的独立访问凭证，仅对当前平台生效。点击眼睛图标可明文查看。")}
               tabIndex={0}
             >
-              <Info size={13} />
+              <Info size={13} aria-hidden="true" />
             </span>
-          </label>
-          <Input
-            id="access-token"
-            type="password"
-            placeholder={proxyTokenSet ? t("填写 RESIN_PROXY_TOKEN") : t("当前代理免认证，无需填写")}
-            value={tokenInputValue}
-            onChange={(event) => {
-              if (proxyTokenSet) {
-                handleTokenChange(event.target.value);
-              }
-            }}
-            disabled={!proxyTokenSet}
-            autoComplete="off"
+          </span>
+          <PlatformTokenDisplay
+            token={trimmedPlatformToken}
+            variant="default"
+            platformName={platformName}
+            visible={tokenVisible}
+            onVisibleChange={setTokenVisible}
+            className="platform-access-token-display"
           />
-          {tokenMissing ? (
-            <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
-              {t("尚未填写 token，地址中将以 <token> 占位，请替换为实际值。")}
-            </p>
-          ) : null}
+          <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+            {!trimmedPlatformToken
+              ? proxyTokenSet
+                ? t("当前平台尚未生成专属 Token，地址中将以 <token> 占位。")
+                : t("当前代理免认证且未生成专属 Token。")
+              : tokenVisible
+                ? t("当前已明文展示专属 Token 与下方接入地址。")
+                : t("默认隐藏专属 Token，点击眼睛图标可明文查看；点击复制按钮将始终复制包含真实 Token 的可用地址。")}
+          </p>
         </div>
 
         <div className="field-group">
@@ -325,7 +397,7 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
               )}
               tabIndex={0}
             >
-              <Info size={13} />
+              <Info size={13} aria-hidden="true" />
             </span>
           </label>
           <Input
@@ -354,21 +426,27 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
         <h5>{t("正向代理")}</h5>
         <CopyField
           label={t("HTTP 正向代理")}
-          value={urls.httpForward}
+          displayValue={displayUrls.httpForward}
+          copyValue={copyUrls.httpForward}
           copyLabel={copyLabel}
           copiedLabel={copiedLabel}
+          failedLabel={failedLabel}
         />
         <CopyField
           label={t("SOCKS5 正向代理")}
-          value={urls.socksForward}
+          displayValue={displayUrls.socksForward}
+          copyValue={copyUrls.socksForward}
           copyLabel={copyLabel}
           copiedLabel={copiedLabel}
+          failedLabel={failedLabel}
         />
         <CopyField
           label={t("curl 示例")}
-          value={urls.curlForward}
+          displayValue={displayUrls.curlForward}
+          copyValue={copyUrls.curlForward}
           copyLabel={copyLabel}
           copiedLabel={copiedLabel}
+          failedLabel={failedLabel}
         />
       </div>
 
@@ -385,19 +463,23 @@ export function PlatformAccessPanel({ platformName }: PlatformAccessPanelProps) 
             onChange={(event) => setTarget(event.target.value)}
           />
         </div>
-        {urls.reverseUrl ? (
+        {copyUrls.reverseUrl ? (
           <>
             <CopyField
               label={t("反向代理地址")}
-              value={urls.reverseUrl}
+              displayValue={displayUrls.reverseUrl}
+              copyValue={copyUrls.reverseUrl}
               copyLabel={copyLabel}
               copiedLabel={copiedLabel}
+              failedLabel={failedLabel}
             />
             <CopyField
               label={t("curl 示例")}
-              value={urls.curlReverse}
+              displayValue={displayUrls.curlReverse}
+              copyValue={copyUrls.curlReverse}
               copyLabel={copyLabel}
               copiedLabel={copiedLabel}
+              failedLabel={failedLabel}
             />
           </>
         ) : (

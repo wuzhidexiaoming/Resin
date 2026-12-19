@@ -69,7 +69,7 @@ func NewReverseProxy(cfg ReverseProxyConfig) *ReverseProxy {
 		token:           cfg.ProxyToken,
 		router:          cfg.Router,
 		pool:            cfg.Pool,
-		platLook:        cfg.PlatformLookup,
+		platLook:        resolvePlatformLookup(cfg.PlatformLookup, cfg.Pool),
 		health:          cfg.Health,
 		matcher:         cfg.Matcher,
 		events:          ev,
@@ -78,6 +78,13 @@ func NewReverseProxy(cfg ReverseProxyConfig) *ReverseProxy {
 		transportPool:   transportPool,
 		bypass:          NewTargetBypassMatcher(cfg.ProxyBypassRules),
 	}
+}
+
+func (p *ReverseProxy) platformLookup() PlatformLookup {
+	if p == nil {
+		return nil
+	}
+	return resolvePlatformLookup(p.platLook, p.pool)
 }
 
 func (p *ReverseProxy) outboundHTTPTransport(routed routedOutbound) (*http.Transport, *ProxyError) {
@@ -166,18 +173,34 @@ func (p *ReverseProxy) parsePathV1(rawPath string) (*parsedPath, *ProxyError) {
 	if perr != nil {
 		return nil, perr
 	}
-	if p.token != "" && token != p.token {
-		return nil, ErrAuthFailed
+
+	var platName, account string
+	identityDecoded := false
+	if p.token != "" && !constantTimeTokenEqual(token, p.token) {
+		if len(segments) < 2 {
+			return nil, ErrAuthFailed
+		}
+		identity, idErr := decodePathSegmentV1(segments[1])
+		if idErr != nil {
+			return nil, ErrAuthFailed
+		}
+		platName, account = parseV1PlatformAccountIdentity(identity)
+		identityDecoded = true
+		if !ValidateProxyToken(p.token, p.platformLookup(), platName, token) {
+			return nil, ErrAuthFailed
+		}
 	}
 	if len(segments) < 4 {
 		return nil, ErrURLParseError
 	}
 
-	identity, perr := decodePathSegmentV1(segments[1])
-	if perr != nil {
-		return nil, perr
+	if !identityDecoded {
+		identity, perr := decodePathSegmentV1(segments[1])
+		if perr != nil {
+			return nil, perr
+		}
+		platName, account = parseV1PlatformAccountIdentity(identity)
 	}
-	platName, account := parseV1PlatformAccountIdentity(identity)
 
 	protocolSeg, perr := decodePathSegmentV1(segments[2])
 	if perr != nil {

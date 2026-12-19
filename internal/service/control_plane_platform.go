@@ -23,6 +23,7 @@ import (
 type PlatformResponse struct {
 	ID                               string   `json:"id"`
 	Name                             string   `json:"name"`
+	ProxyToken                       string   `json:"proxy_token"`
 	StickyTTL                        string   `json:"sticky_ttl"`
 	RegexFilters                     []string `json:"regex_filters"`
 	RegionFilters                    []string `json:"region_filters"`
@@ -41,6 +42,7 @@ func platformToResponse(p model.Platform) PlatformResponse {
 	return PlatformResponse{
 		ID:                               p.ID,
 		Name:                             p.Name,
+		ProxyToken:                       p.ProxyToken,
 		StickyTTL:                        time.Duration(p.StickyTTLNs).String(),
 		RegexFilters:                     append([]string(nil), p.RegexFilters...),
 		RegionFilters:                    append([]string(nil), p.RegionFilters...),
@@ -68,6 +70,7 @@ func (s *ControlPlaneService) withRoutableNodeCount(resp PlatformResponse) Platf
 
 type platformConfig struct {
 	Name                             string
+	ProxyToken                       string
 	StickyTTLNs                      int64
 	RegexFilters                     []string
 	RegionFilters                    []string
@@ -113,6 +116,7 @@ func (s *ControlPlaneService) defaultPlatformConfig(name string) platformConfig 
 func platformConfigFromModel(mp model.Platform) platformConfig {
 	return platformConfig{
 		Name:                             mp.Name,
+		ProxyToken:                       mp.ProxyToken,
 		StickyTTLNs:                      mp.StickyTTLNs,
 		RegexFilters:                     append([]string(nil), mp.RegexFilters...),
 		RegionFilters:                    append([]string(nil), mp.RegionFilters...),
@@ -128,6 +132,7 @@ func (cfg platformConfig) toModel(id string, updatedAtNs int64) model.Platform {
 	return model.Platform{
 		ID:                               id,
 		Name:                             cfg.Name,
+		ProxyToken:                       cfg.ProxyToken,
 		StickyTTLNs:                      cfg.StickyTTLNs,
 		RegexFilters:                     append([]string(nil), cfg.RegexFilters...),
 		RegionFilters:                    append([]string(nil), cfg.RegionFilters...),
@@ -156,6 +161,7 @@ func (cfg platformConfig) toRuntime(id string) (*platform.Platform, error) {
 		cfg.ReverseProxyFixedAccountHeader,
 		cfg.AllocationPolicy,
 		cfg.PassiveCircuitBreakerDisabled,
+		cfg.ProxyToken,
 	), nil
 }
 
@@ -271,6 +277,11 @@ func (s *ControlPlaneService) compileAndUpsertPlatform(id string, cfg platformCo
 	if err := platform.ValidatePlatformName(cfg.Name); err != nil {
 		return model.Platform{}, nil, invalidArg("name: " + err.Error())
 	}
+	if cfg.ProxyToken != "" {
+		if err := platform.ValidateProxyToken(cfg.ProxyToken); err != nil {
+			return model.Platform{}, nil, invalidArg("proxy_token: " + err.Error())
+		}
+	}
 
 	plat, err := cfg.toRuntime(id)
 	if err != nil {
@@ -283,6 +294,9 @@ func (s *ControlPlaneService) compileAndUpsertPlatform(id string, cfg platformCo
 		}
 		if strings.HasPrefix(err.Error(), "platform name: ") {
 			return model.Platform{}, nil, invalidArg("name: " + strings.TrimPrefix(err.Error(), "platform name: "))
+		}
+		if strings.HasPrefix(err.Error(), "proxy_token: ") {
+			return model.Platform{}, nil, invalidArg("proxy_token: " + strings.TrimPrefix(err.Error(), "proxy_token: "))
 		}
 		return model.Platform{}, nil, internal("persist platform", err)
 	}
@@ -326,6 +340,7 @@ func (s *ControlPlaneService) GetPlatform(id string) (*PlatformResponse, error) 
 // CreatePlatformRequest holds create platform parameters.
 type CreatePlatformRequest struct {
 	Name                             *string  `json:"name"`
+	ProxyToken                       *string  `json:"proxy_token"`
 	StickyTTL                        *string  `json:"sticky_ttl"`
 	RegexFilters                     []string `json:"regex_filters"`
 	RegionFilters                    []string `json:"region_filters"`
@@ -355,6 +370,19 @@ func (s *ControlPlaneService) CreatePlatform(req CreatePlatformRequest) (*Platfo
 
 	// Apply defaults from env and overlay request fields.
 	cfg := s.defaultPlatformConfig(name)
+	if req.ProxyToken != nil && strings.TrimSpace(*req.ProxyToken) != "" {
+		token := strings.TrimSpace(*req.ProxyToken)
+		if err := platform.ValidateProxyToken(token); err != nil {
+			return nil, invalidArg("proxy_token: " + err.Error())
+		}
+		cfg.ProxyToken = token
+	} else {
+		token, err := platform.GenerateProxyToken()
+		if err != nil {
+			return nil, internal("generate proxy token", err)
+		}
+		cfg.ProxyToken = token
+	}
 	if req.StickyTTL != nil {
 		d, err := time.ParseDuration(*req.StickyTTL)
 		if err != nil {
@@ -508,6 +536,15 @@ func (s *ControlPlaneService) UpdatePlatform(id string, patchJSON json.RawMessag
 	} else if ok {
 		cfg.PassiveCircuitBreakerDisabled = disabled
 	}
+	if tokenStr, ok, err := patch.optionalString("proxy_token"); err != nil {
+		return nil, err
+	} else if ok {
+		tokenStr = strings.TrimSpace(tokenStr)
+		if err := platform.ValidateProxyToken(tokenStr); err != nil {
+			return nil, invalidArg("proxy_token: " + err.Error())
+		}
+		cfg.ProxyToken = tokenStr
+	}
 	if err := validatePlatformConfig(&cfg, regionFiltersPatched); err != nil {
 		return nil, err
 	}
@@ -544,15 +581,23 @@ func (s *ControlPlaneService) DeletePlatform(id string) error {
 
 // ResetPlatformToDefault resets a platform to env defaults.
 func (s *ControlPlaneService) ResetPlatformToDefault(id string) (*PlatformResponse, error) {
-	name, err := s.Engine.GetPlatformName(id)
+	name, proxyToken, err := s.Engine.GetPlatformIdentity(id)
 	if err != nil {
 		if errors.Is(err, state.ErrNotFound) {
 			return nil, notFound("platform not found")
 		}
 		return nil, internal("get platform", err)
 	}
+	if proxyToken == "" {
+		generated, genErr := platform.GenerateProxyToken()
+		if genErr != nil {
+			return nil, internal("generate proxy token", genErr)
+		}
+		proxyToken = generated
+	}
 
 	cfg := s.defaultPlatformConfig(name)
+	cfg.ProxyToken = proxyToken
 	mp, plat, svcErr := s.compileAndUpsertPlatform(id, cfg)
 	if svcErr != nil {
 		return nil, svcErr

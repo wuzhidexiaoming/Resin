@@ -12,7 +12,8 @@ import type {
 
 const basePath = "/api/v1/platforms";
 
-type ApiPlatform = Omit<Platform, "regex_filters" | "region_filters"> & {
+type ApiPlatform = Omit<Platform, "regex_filters" | "region_filters" | "proxy_token"> & {
+  proxy_token?: string | null;
   regex_filters?: string[] | null;
   region_filters?: string[] | null;
   routable_node_count?: number | null;
@@ -34,6 +35,7 @@ function parseMissAction(raw: ApiPlatform["reverse_proxy_miss_action"]): Platfor
 function normalizePlatform(raw: ApiPlatform): Platform {
   return {
     ...raw,
+    proxy_token: typeof raw.proxy_token === "string" ? raw.proxy_token : "",
     reverse_proxy_miss_action: parseMissAction(raw.reverse_proxy_miss_action),
     regex_filters: Array.isArray(raw.regex_filters) ? raw.regex_filters : [],
     region_filters: Array.isArray(raw.region_filters) ? raw.region_filters : [],

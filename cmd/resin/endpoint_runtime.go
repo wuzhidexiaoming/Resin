@@ -38,6 +38,7 @@ type endpointRuntimeManager struct {
 	mu            sync.Mutex
 	listenAddress string
 	proxyToken    string
+	platLook      proxy.PlatformLookup
 	forward       http.Handler
 	reverse       http.Handler
 	apiHandler    http.Handler
@@ -54,6 +55,7 @@ type endpointRuntimeManager struct {
 func newEndpointRuntimeManager(
 	listenAddress string,
 	proxyToken string,
+	platLook proxy.PlatformLookup,
 	forward, reverse, apiHandler, tokenAPI http.Handler,
 	socks5 inboundConnHandler,
 	metricsSink proxy.MetricsEventSink,
@@ -61,6 +63,7 @@ func newEndpointRuntimeManager(
 	return &endpointRuntimeManager{
 		listenAddress: listenAddress,
 		proxyToken:    proxyToken,
+		platLook:      platLook,
 		forward:       forward,
 		reverse:       reverse,
 		apiHandler:    apiHandler,
@@ -110,6 +113,7 @@ func (m *endpointRuntimeManager) ApplyEndpoint(endpoint model.Endpoint) error {
 	httpHandler := newEndpointInboundMux(
 		currentConfig,
 		m.proxyToken,
+		m.platLook,
 		m.forward,
 		m.reverse,
 		m.apiHandler,

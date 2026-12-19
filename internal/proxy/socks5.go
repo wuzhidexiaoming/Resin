@@ -39,6 +39,7 @@ type Socks5InboundConfig struct {
 	ProxyToken       string
 	Router           *routing.Router
 	Pool             outbound.PoolAccessor
+	PlatformLookup   PlatformLookup
 	Health           HealthRecorder
 	Events           EventEmitter
 	MetricsSink      MetricsEventSink
@@ -47,9 +48,10 @@ type Socks5InboundConfig struct {
 
 // Socks5Inbound implements SOCKS5 CONNECT over a raw TCP connection.
 type Socks5Inbound struct {
-	token  string
-	tunnel tunnelDeps
-	events EventEmitter
+	token    string
+	platLook PlatformLookup
+	tunnel   tunnelDeps
+	events   EventEmitter
 }
 
 type socks5HandshakeResult struct {
@@ -66,7 +68,8 @@ func NewSocks5Inbound(cfg Socks5InboundConfig) *Socks5Inbound {
 		ev = NoOpEventEmitter{}
 	}
 	return &Socks5Inbound{
-		token: cfg.ProxyToken,
+		token:    cfg.ProxyToken,
+		platLook: resolvePlatformLookup(cfg.PlatformLookup, cfg.Pool),
 		tunnel: tunnelDeps{
 			router:      cfg.Router,
 			pool:        cfg.Pool,
@@ -76,6 +79,13 @@ func NewSocks5Inbound(cfg Socks5InboundConfig) *Socks5Inbound {
 		},
 		events: ev,
 	}
+}
+
+func (s *Socks5Inbound) platformLookup() PlatformLookup {
+	if s == nil {
+		return nil
+	}
+	return resolvePlatformLookup(s.platLook, s.tunnel.pool)
 }
 
 // ServeConn handles a SOCKS5 session on an already-accepted TCP connection.
@@ -305,7 +315,8 @@ func (s *Socks5Inbound) authenticateUserPass(conn net.Conn, reader *bufio.Reader
 		return "", "", false
 	}
 
-	if s.token != "" && string(password) != s.token {
+	platformName, account := parseV1PlatformAccountIdentity(string(username))
+	if !ValidateProxyToken(s.token, s.platformLookup(), platformName, string(password)) {
 		_, _ = conn.Write([]byte{socks5UserPassVersion, socks5UserPassStatusFailure})
 		return "", "", false
 	}
@@ -318,7 +329,6 @@ func (s *Socks5Inbound) authenticateUserPass(conn net.Conn, reader *bufio.Reader
 		return "", "", false
 	}
 
-	platformName, account := parseV1PlatformAccountIdentity(string(username))
 	return platformName, account, true
 }
 

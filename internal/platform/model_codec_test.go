@@ -12,6 +12,7 @@ func TestBuildFromModel_Success(t *testing.T) {
 	mp := model.Platform{
 		ID:                               "plat-1",
 		Name:                             "Platform-1",
+		ProxyToken:                       "plat1-token_abc",
 		StickyTTLNs:                      3600,
 		RegexFilters:                     []string{`^us-.*$`},
 		RegionFilters:                    []string{"us", "jp"},
@@ -29,6 +30,9 @@ func TestBuildFromModel_Success(t *testing.T) {
 
 	if plat.ID != mp.ID || plat.Name != mp.Name {
 		t.Fatalf("id/name mismatch: got (%q,%q)", plat.ID, plat.Name)
+	}
+	if plat.ProxyToken != mp.ProxyToken {
+		t.Fatalf("proxy_token mismatch: got %q want %q", plat.ProxyToken, mp.ProxyToken)
 	}
 	if plat.StickyTTLNs != mp.StickyTTLNs {
 		t.Fatalf("sticky ttl mismatch: got %d want %d", plat.StickyTTLNs, mp.StickyTTLNs)
@@ -233,6 +237,24 @@ func TestCompileRegexFilters_InvalidOperatorBody(t *testing.T) {
 		t.Fatal("expected invalid MUST regex body")
 	}
 	if !strings.Contains(err.Error(), "regex_filters[1]") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestBuildFromModel_InvalidProxyToken(t *testing.T) {
+	_, err := BuildFromModel(model.Platform{
+		ID:                     "plat-1",
+		Name:                   "Platform-1",
+		ProxyToken:             "bad:token",
+		RegexFilters:           []string{},
+		RegionFilters:          []string{},
+		ReverseProxyMissAction: "TREAT_AS_EMPTY",
+		AllocationPolicy:       "BALANCED",
+	})
+	if err == nil {
+		t.Fatal("expected proxy_token decode error")
+	}
+	if !strings.Contains(err.Error(), "proxy_token") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

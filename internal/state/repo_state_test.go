@@ -11,6 +11,7 @@ import (
 
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/model"
+	"github.com/Resinat/Resin/internal/platform"
 )
 
 // helper: create a state.db in a temp dir, init DDL, return StateRepo + cleanup.
@@ -915,4 +916,152 @@ func TestStateRepo_ConcurrentWrites(t *testing.T) {
 
 func itoa(i int) string {
 	return strconv.Itoa(i)
+}
+
+func TestMigrateStateDB_V12BackfillsPlatformProxyTokensAndPreservesExisting(t *testing.T) {
+	dir := t.TempDir()
+	db, err := OpenDB(dir + "/state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Seed a version-11 database with pre-existing platforms (no proxy_token column yet).
+	if err := MigrateStateDB(db); err != nil {
+		t.Fatalf("initial MigrateStateDB: %v", err)
+	}
+	down, err := migrationsFS.ReadFile("migrations/state/000012_platforms_add_proxy_token.down.sql")
+	if err != nil {
+		t.Fatalf("read v12 down migration: %v", err)
+	}
+	if _, err := db.Exec(string(down)); err != nil {
+		t.Fatalf("rollback v12: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE schema_migrations SET version = 11`); err != nil {
+		t.Fatalf("set schema_migrations=11: %v", err)
+	}
+	now := time.Now().UnixNano()
+	if _, err := db.Exec(`
+		INSERT INTO platforms (id, name, sticky_ttl_ns, regex_filters_json, region_filters_json,
+		                       reverse_proxy_miss_action, reverse_proxy_empty_account_behavior,
+		                       reverse_proxy_fixed_account_header, allocation_policy,
+		                       passive_circuit_breaker_disabled, updated_at_ns)
+		VALUES
+			('plat-a', 'PlatformA', 1000, '[]', '[]', 'TREAT_AS_EMPTY', 'RANDOM', '', 'BALANCED', 0, ?),
+			('plat-b', 'PlatformB', 1000, '[]', '[]', 'TREAT_AS_EMPTY', 'RANDOM', '', 'BALANCED', 0, ?)
+	`, now, now); err != nil {
+		t.Fatalf("insert v11 platforms: %v", err)
+	}
+
+	// Upgrade to v12: should add proxy_token column and backfill unique valid tokens.
+	if err := MigrateStateDB(db); err != nil {
+		t.Fatalf("upgrade MigrateStateDB to v12: %v", err)
+	}
+
+	var version int
+	var dirty bool
+	if err := db.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	if dirty || version != stateLatestVersion {
+		t.Fatalf("schema_migrations = (%d, %v), want (%d, false)", version, dirty, stateLatestVersion)
+	}
+
+	repo := newStateRepo(db)
+	platA, err := repo.GetPlatform("plat-a")
+	if err != nil {
+		t.Fatalf("GetPlatform(plat-a): %v", err)
+	}
+	platB, err := repo.GetPlatform("plat-b")
+	if err != nil {
+		t.Fatalf("GetPlatform(plat-b): %v", err)
+	}
+	if err := platform.ValidateProxyToken(platA.ProxyToken); err != nil {
+		t.Fatalf("plat-a backfilled invalid proxy_token %q: %v", platA.ProxyToken, err)
+	}
+	if err := platform.ValidateProxyToken(platB.ProxyToken); err != nil {
+		t.Fatalf("plat-b backfilled invalid proxy_token %q: %v", platB.ProxyToken, err)
+	}
+	if platA.ProxyToken == platB.ProxyToken {
+		t.Fatalf("backfilled tokens must be unique, both got %q", platA.ProxyToken)
+	}
+
+	// Re-running MigrateStateDB must preserve already populated tokens.
+	if err := MigrateStateDB(db); err != nil {
+		t.Fatalf("second MigrateStateDB: %v", err)
+	}
+	platA2, err := repo.GetPlatform("plat-a")
+	if err != nil {
+		t.Fatalf("GetPlatform(plat-a) after re-migrate: %v", err)
+	}
+	if platA2.ProxyToken != platA.ProxyToken {
+		t.Fatalf("re-migration overwrote existing proxy_token: got %q, want %q", platA2.ProxyToken, platA.ProxyToken)
+	}
+}
+
+func TestStateRepo_Platform_ProxyTokenRoundTripAndValidation(t *testing.T) {
+	repo := newTestStateRepo(t)
+	now := time.Now().UnixNano()
+
+	p := model.Platform{
+		ID:                     "plat-tok",
+		Name:                   "TokenPlat",
+		ProxyToken:             "custom-plat-token_01",
+		StickyTTLNs:            1000,
+		RegexFilters:           []string{},
+		RegionFilters:          []string{},
+		ReverseProxyMissAction: "TREAT_AS_EMPTY",
+		AllocationPolicy:       "BALANCED",
+		UpdatedAtNs:            now,
+	}
+	if err := repo.UpsertPlatform(p); err != nil {
+		t.Fatalf("UpsertPlatform valid proxy_token: %v", err)
+	}
+
+	got, err := repo.GetPlatform(p.ID)
+	if err != nil {
+		t.Fatalf("GetPlatform: %v", err)
+	}
+	if got.ProxyToken != p.ProxyToken {
+		t.Fatalf("GetPlatform ProxyToken = %q, want %q", got.ProxyToken, p.ProxyToken)
+	}
+
+	list, err := repo.ListPlatforms()
+	if err != nil {
+		t.Fatalf("ListPlatforms: %v", err)
+	}
+	if len(list) != 1 || list[0].ProxyToken != p.ProxyToken {
+		t.Fatalf("ListPlatforms ProxyToken mismatch: %+v", list)
+	}
+
+	name, tok, err := repo.GetPlatformIdentity(p.ID)
+	if err != nil {
+		t.Fatalf("GetPlatformIdentity: %v", err)
+	}
+	if name != p.Name || tok != p.ProxyToken {
+		t.Fatalf("GetPlatformIdentity = (%q, %q), want (%q, %q)", name, tok, p.Name, p.ProxyToken)
+	}
+	if _, _, err := repo.GetPlatformIdentity("missing-id"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetPlatformIdentity(missing) err = %v, want ErrNotFound", err)
+	}
+
+	// Corrupt regex_filters_json should not affect GetPlatformIdentity.
+	if _, err := repo.db.Exec(`UPDATE platforms SET regex_filters_json = '{bad' WHERE id = ?`, p.ID); err != nil {
+		t.Fatalf("corrupt regex_filters_json: %v", err)
+	}
+	name, tok, err = repo.GetPlatformIdentity(p.ID)
+	if err != nil || name != p.Name || tok != p.ProxyToken {
+		t.Fatalf("GetPlatformIdentity with corrupt filters = (%q, %q, %v)", name, tok, err)
+	}
+
+	// Invalid non-empty proxy_token must be rejected.
+	for _, badTok := range []string{"bad:tok", "api", "healthz", "ui", "bad token"} {
+		bad := p
+		bad.ID = "plat-bad-" + badTok
+		bad.Name = "Bad-" + strconv.Itoa(len(badTok))
+		bad.ProxyToken = badTok
+		if err := repo.UpsertPlatform(bad); err == nil {
+			t.Fatalf("UpsertPlatform accepted invalid proxy_token %q", badTok)
+		}
+	}
 }

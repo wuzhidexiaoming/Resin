@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"path/filepath"
@@ -890,6 +891,7 @@ func TestDeletePlatform_DoesNotDecodeCorruptPersistedFiltersJSON(t *testing.T) {
 		"",
 		platformRow.AllocationPolicy,
 		true,
+		platformRow.ProxyToken,
 	))
 
 	cp := &ControlPlaneService{
@@ -953,6 +955,7 @@ func TestResetPlatformToDefault_SupportsBuiltInDefaultPlatform(t *testing.T) {
 		"",
 		defaultRow.AllocationPolicy,
 		true,
+		defaultRow.ProxyToken,
 	))
 
 	cp := &ControlPlaneService{
@@ -1054,6 +1057,7 @@ func TestResetPlatformToDefault_DoesNotDecodeCorruptPersistedFiltersJSON(t *test
 	platformRow := model.Platform{
 		ID:                     "plat-reset-corrupt",
 		Name:                   "reset-corrupt",
+		ProxyToken:             "keep-corrupt-reset-token",
 		StickyTTLNs:            int64(time.Hour),
 		RegexFilters:           []string{`^ok$`},
 		RegionFilters:          []string{"us"},
@@ -1095,6 +1099,7 @@ func TestResetPlatformToDefault_DoesNotDecodeCorruptPersistedFiltersJSON(t *test
 		"",
 		platformRow.AllocationPolicy,
 		true,
+		platformRow.ProxyToken,
 	))
 
 	cp := &ControlPlaneService{
@@ -1131,10 +1136,19 @@ func TestResetPlatformToDefault_DoesNotDecodeCorruptPersistedFiltersJSON(t *test
 	if resp.AllocationPolicy != "PREFER_IDLE_IP" {
 		t.Fatalf("response allocation_policy = %q, want PREFER_IDLE_IP", resp.AllocationPolicy)
 	}
+	if resp.ProxyToken != platformRow.ProxyToken {
+		t.Fatalf("response proxy_token = %q, want preserved %q", resp.ProxyToken, platformRow.ProxyToken)
+	}
 
 	stored, err := engine.GetPlatform(platformRow.ID)
 	if err != nil {
 		t.Fatalf("GetPlatform: %v", err)
+	}
+	if stored.ProxyToken != platformRow.ProxyToken {
+		t.Fatalf("stored proxy_token = %q, want preserved %q", stored.ProxyToken, platformRow.ProxyToken)
+	}
+	if runtimePlat, ok := pool.GetPlatform(platformRow.ID); !ok || runtimePlat.ProxyToken != platformRow.ProxyToken {
+		t.Fatalf("pool platform proxy_token = %v, want %q", runtimePlat, platformRow.ProxyToken)
 	}
 	storedResp := platformToResponse(*stored)
 	if !reflect.DeepEqual(storedResp.RegexFilters, []string{"^prod-"}) {
@@ -1253,5 +1267,154 @@ func TestListAccountHeaderRules_FailsFastOnCorruptPersistedHeadersColumn(t *test
 	}
 	if serviceErr.Err == nil || !strings.Contains(serviceErr.Err.Error(), "decode account header rule") {
 		t.Fatalf("unexpected wrapped service error: %v", serviceErr.Err)
+	}
+}
+
+func TestPlatformProxyToken_CreatePatchAndResetLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	engine, closer, err := state.PersistenceBootstrap(
+		filepath.Join(dir, "state"),
+		filepath.Join(dir, "cache"),
+	)
+	if err != nil {
+		t.Fatalf("PersistenceBootstrap: %v", err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	subMgr := topology.NewSubscriptionManager()
+	pool := topology.NewGlobalNodePool(topology.PoolConfig{
+		SubLookup:              subMgr.Lookup,
+		GeoLookup:              func(netip.Addr) string { return "us" },
+		MaxLatencyTableEntries: 16,
+		MaxConsecutiveFailures: func() int { return 3 },
+		LatencyDecayWindow:     func() time.Duration { return 10 * time.Minute },
+	})
+
+	cp := &ControlPlaneService{
+		Engine: engine,
+		Pool:   pool,
+		SubMgr: subMgr,
+		EnvCfg: &config.EnvConfig{
+			DefaultPlatformStickyTTL:              30 * time.Minute,
+			DefaultPlatformRegexFilters:           []string{},
+			DefaultPlatformRegionFilters:          []string{},
+			DefaultPlatformReverseProxyMissAction: "TREAT_AS_EMPTY",
+			DefaultPlatformAllocationPolicy:       "BALANCED",
+		},
+	}
+
+	// 1. Create without proxy_token auto-generates unique valid tokens.
+	nameA := "plat-alpha"
+	createdA, err := cp.CreatePlatform(CreatePlatformRequest{Name: &nameA})
+	if err != nil {
+		t.Fatalf("CreatePlatform A: %v", err)
+	}
+	if err := platform.ValidateProxyToken(createdA.ProxyToken); err != nil {
+		t.Fatalf("auto-generated token A invalid (%q): %v", createdA.ProxyToken, err)
+	}
+	if rtA, ok := pool.GetPlatform(createdA.ID); !ok || rtA.ProxyToken != createdA.ProxyToken {
+		t.Fatalf("pool token A mismatch: ok=%v plat=%+v", ok, rtA)
+	}
+
+	whitespaceTok := "   "
+	nameB := "plat-beta"
+	createdB, err := cp.CreatePlatform(CreatePlatformRequest{Name: &nameB, ProxyToken: &whitespaceTok})
+	if err != nil {
+		t.Fatalf("CreatePlatform B: %v", err)
+	}
+	if err := platform.ValidateProxyToken(createdB.ProxyToken); err != nil {
+		t.Fatalf("auto-generated token B invalid (%q): %v", createdB.ProxyToken, err)
+	}
+	if createdA.ProxyToken == createdB.ProxyToken {
+		t.Fatalf("expected unique auto-generated tokens, both got %q", createdA.ProxyToken)
+	}
+
+	// 2. Create with explicit custom proxy_token (trimmed) succeeds; invalid fails.
+	customTok := "  custom-tok_99  "
+	nameC := "plat-gamma"
+	createdC, err := cp.CreatePlatform(CreatePlatformRequest{Name: &nameC, ProxyToken: &customTok})
+	if err != nil {
+		t.Fatalf("CreatePlatform C: %v", err)
+	}
+	if createdC.ProxyToken != "custom-tok_99" {
+		t.Fatalf("custom proxy_token = %q, want %q", createdC.ProxyToken, "custom-tok_99")
+	}
+
+	badTok := "bad:token"
+	nameBad := "plat-bad"
+	if _, err := cp.CreatePlatform(CreatePlatformRequest{Name: &nameBad, ProxyToken: &badTok}); err == nil {
+		t.Fatal("expected invalid custom proxy_token to fail")
+	}
+
+	// 3. PATCH unrelated field preserves proxy_token in DB and Pool.
+	patched, err := cp.UpdatePlatform(createdA.ID, json.RawMessage(`{"sticky_ttl":"1h"}`))
+	if err != nil {
+		t.Fatalf("UpdatePlatform sticky_ttl: %v", err)
+	}
+	if patched.ProxyToken != createdA.ProxyToken {
+		t.Fatalf("unrelated PATCH mutated proxy_token: got %q, want %q", patched.ProxyToken, createdA.ProxyToken)
+	}
+	if rtA, _ := pool.GetPlatform(createdA.ID); rtA.ProxyToken != createdA.ProxyToken {
+		t.Fatalf("pool token mutated after unrelated PATCH: got %q, want %q", rtA.ProxyToken, createdA.ProxyToken)
+	}
+
+	// 4. PATCH proxy_token updates DB and atomically replaces platform in Pool.
+	rotated, err := cp.UpdatePlatform(createdA.ID, json.RawMessage(`{"proxy_token":"rotated-token_42"}`))
+	if err != nil {
+		t.Fatalf("UpdatePlatform proxy_token: %v", err)
+	}
+	if rotated.ProxyToken != "rotated-token_42" {
+		t.Fatalf("rotated proxy_token = %q, want %q", rotated.ProxyToken, "rotated-token_42")
+	}
+	if rtA, _ := pool.GetPlatform(createdA.ID); rtA.ProxyToken != "rotated-token_42" {
+		t.Fatalf("pool token not atomically replaced: got %q", rtA.ProxyToken)
+	}
+
+	// 5. Invalid PATCH proxy_token values rejected without mutating stored token.
+	for _, rawPatch := range []string{
+		`{"proxy_token":""}`,
+		`{"proxy_token":"   "}`,
+		`{"proxy_token":null}`,
+		`{"proxy_token":"api"}`,
+		`{"proxy_token":"bad/token"}`,
+	} {
+		if _, err := cp.UpdatePlatform(createdA.ID, json.RawMessage(rawPatch)); err == nil {
+			t.Fatalf("expected PATCH %s to fail", rawPatch)
+		}
+	}
+	if rtA, _ := pool.GetPlatform(createdA.ID); rtA.ProxyToken != "rotated-token_42" {
+		t.Fatalf("invalid PATCH mutated pool token: got %q", rtA.ProxyToken)
+	}
+
+	// 6. ResetPlatformToDefault backfills empty persisted proxy_token.
+	emptyTokRow := model.Platform{
+		ID:                     "plat-reset-empty-tok",
+		Name:                   "reset-empty-tok",
+		ProxyToken:             "",
+		StickyTTLNs:            int64(time.Hour),
+		RegexFilters:           []string{},
+		RegionFilters:          []string{},
+		ReverseProxyMissAction: "TREAT_AS_EMPTY",
+		AllocationPolicy:       "BALANCED",
+		UpdatedAtNs:            time.Now().UnixNano(),
+	}
+	if err := engine.UpsertPlatform(emptyTokRow); err != nil {
+		t.Fatalf("UpsertPlatform(emptyTokRow): %v", err)
+	}
+	pool.RegisterPlatform(platform.NewConfiguredPlatform(
+		emptyTokRow.ID, emptyTokRow.Name, node.TagFilter{}, nil,
+		emptyTokRow.StickyTTLNs, emptyTokRow.ReverseProxyMissAction,
+		string(platform.ReverseProxyEmptyAccountBehaviorRandom), "",
+		emptyTokRow.AllocationPolicy, false, "",
+	))
+	resetResp, err := cp.ResetPlatformToDefault(emptyTokRow.ID)
+	if err != nil {
+		t.Fatalf("ResetPlatformToDefault(emptyTokRow): %v", err)
+	}
+	if err := platform.ValidateProxyToken(resetResp.ProxyToken); err != nil {
+		t.Fatalf("ResetPlatformToDefault failed to backfill valid proxy_token (%q): %v", resetResp.ProxyToken, err)
+	}
+	if rtEmpty, _ := pool.GetPlatform(emptyTokRow.ID); rtEmpty.ProxyToken != resetResp.ProxyToken {
+		t.Fatalf("pool platform proxy_token = %q, want %q", rtEmpty.ProxyToken, resetResp.ProxyToken)
 	}
 }

@@ -3989,9 +3989,222 @@ a {
   margin-left: auto;
 }
 
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.platform-token-display {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  background: var(--surface-strong);
+  color: var(--text);
+}
+
+.platform-token-display-default {
+  padding: 6px 8px 6px 12px;
+  min-block-size: 40px;
+  border-radius: 10px;
+}
+
+.platform-token-display-compact {
+  display: inline-flex;
+  gap: 6px;
+  padding: 3px 4px 3px 8px;
+  min-block-size: 28px;
+  border-radius: 8px;
+  border-color: rgba(37, 72, 120, 0.14);
+  background: rgba(247, 251, 255, 0.88);
+}
+
+.platform-token-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.platform-token-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.platform-token-display-compact .platform-token-value {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.platform-token-value-masked {
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+
+.platform-token-value-revealed {
+  user-select: text;
+}
+
+.platform-token-empty {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.platform-token-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.platform-token-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.platform-token-display-compact .platform-token-action-btn {
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  border-radius: 6px;
+}
+
+@media (hover: hover) {
+  .platform-token-action-btn:hover {
+    background: rgba(20, 112, 255, 0.08);
+    color: var(--primary-strong);
+  }
+}
+
+.platform-token-action-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.platform-token-action-btn[aria-pressed="true"] {
+  color: var(--primary-strong);
+  background: rgba(20, 112, 255, 0.1);
+}
+
+.platform-token-action-btn[data-copied] {
+  color: var(--success);
+  background: rgba(4, 136, 103, 0.1);
+}
+
+.platform-token-action-btn[data-failed] {
+  color: var(--danger);
+  background: rgba(195, 58, 47, 0.1);
+}
+
+@media (pointer: coarse) {
+  .platform-token-action-btn {
+    min-inline-size: 34px;
+    min-block-size: 34px;
+  }
+}
+
+.platform-tile-token {
+  display: flex;
+  width: 100%;
+}
+
+.single-node-table-token {
+  max-width: 210px;
+}
+
+.platform-op-item-single-node .platform-op-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.single-node-drawer-token {
+  margin-top: 6px;
+}
+
+.platform-access-token-display {
+  border-radius: 12px;
+  min-block-size: 42px;
+}
+
+.platform-token-auto-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(20, 112, 255, 0.2);
+  background: rgba(20, 112, 255, 0.06);
+  color: #244a84;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.platform-token-auto-note svg {
+  flex-shrink: 0;
+}
+
+.platform-config-token-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.platform-config-token-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.platform-config-token-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .single-node-orphan-banner,
-  .platform-filter-chip {
+  .platform-filter-chip,
+  .platform-token-action-btn {
     transition: none;
   }
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/Resinat/Resin/internal/platform"
 	"github.com/golang-migrate/migrate/v4"
 	migratedb "github.com/golang-migrate/migrate/v4/database"
 	migratesqlite "github.com/golang-migrate/migrate/v4/database/sqlite"
@@ -30,7 +31,8 @@ const (
 	stateVersionPlatformRegexFilterRules         = 9
 	stateVersionSubscriptionChainProxy           = 10
 	stateVersionSubscriptionDefaultRouting       = 11
-	stateLatestVersion                           = stateVersionSubscriptionDefaultRouting
+	stateVersionPlatformsAddProxyToken           = 12
+	stateLatestVersion                           = stateVersionPlatformsAddProxyToken
 	stateLegacyBaselineVersion                   = stateVersionAddFixedAccountHeader
 
 	stateBaseSchemaMigration = stateMigrationsPath + "/000001_state_base.up.sql"
@@ -41,9 +43,59 @@ var migrationsFS embed.FS
 
 type preMigrateHook func(db *sql.DB, driver migratedb.Driver) error
 
-// MigrateStateDB applies state.db migrations.
+// MigrateStateDB applies state.db migrations and backfills missing platform proxy tokens.
 func MigrateStateDB(db *sql.DB) error {
-	return migrateSQLiteDB(db, stateMigrationsPath, migrateDefaultTable, prepareLegacyStateBaseline)
+	if err := migrateSQLiteDB(db, stateMigrationsPath, migrateDefaultTable, prepareLegacyStateBaseline); err != nil {
+		return err
+	}
+	return backfillPlatformProxyTokens(db)
+}
+
+func backfillPlatformProxyTokens(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("backfill platform proxy tokens: begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id FROM platforms WHERE proxy_token = ''`)
+	if err != nil {
+		return fmt.Errorf("backfill platform proxy tokens: query: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("backfill platform proxy tokens: scan: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("backfill platform proxy tokens: rows: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("backfill platform proxy tokens: close rows: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	for _, id := range ids {
+		token, err := platform.GenerateProxyToken()
+		if err != nil {
+			return fmt.Errorf("backfill platform proxy tokens: generate for %s: %w", id, err)
+		}
+		if _, err := tx.Exec(`UPDATE platforms SET proxy_token = ? WHERE id = ? AND proxy_token = ''`, token, id); err != nil {
+			return fmt.Errorf("backfill platform proxy tokens: update %s: %w", id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("backfill platform proxy tokens: commit: %w", err)
+	}
+	return nil
 }
 
 // MigrateCacheDB applies cache.db migrations.

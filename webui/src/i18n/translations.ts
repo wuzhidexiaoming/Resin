@@ -858,6 +858,35 @@ Note: Once enabled, requests without authentication information are rejected ins
     "Defaulting to server RESIN_PUBLIC_PROXY_HOST: {{host}}",
   "留空默认使用当前访问地址，可填写公网 IP:端口（如 1.2.3.4:38150）。":
     "Leave empty to use current access host, or enter public IP:port (e.g. 1.2.3.4:38150).",
+  "专属 Token": "Custom Token",
+  "平台专属 Token": "Platform Custom Token",
+  "已隐藏": "Hidden",
+  "未生成": "Not generated",
+  "复制失败": "Copy failed",
+  "已复制专属 Token": "Custom token copied",
+  "显示专属 Token": "Show custom token",
+  "隐藏专属 Token": "Hide custom token",
+  "显示 {{name}} 的专属 Token": "Show custom token for {{name}}",
+  "隐藏 {{name}} 的专属 Token": "Hide custom token for {{name}}",
+  "复制专属 Token": "Copy custom token",
+  "复制 {{name}} 的专属 Token": "Copy custom token for {{name}}",
+  "创建后将自动生成仅对当前平台生效的专属 Token":
+    "A dedicated custom token scoped exclusively to this platform is generated automatically upon creation.",
+  "使用当前平台专属 Token，一键复制正向/反向代理地址。":
+    "Use this platform's dedicated custom token to copy forward / reverse proxy URLs with one click.",
+  "每个平台自动生成的独立访问凭证，仅对当前平台生效。点击眼睛图标可明文查看。":
+    "Dedicated access token auto-generated for this platform only. Click the eye icon to reveal it.",
+  "当前平台尚未生成专属 Token，地址中将以 <token> 占位。":
+    "This platform does not have a custom token yet; URLs use <token> as a placeholder.",
+  "当前代理免认证且未生成专属 Token。":
+    "Proxy is unauthenticated and no custom token has been generated.",
+  "当前已明文展示专属 Token 与下方接入地址。":
+    "Custom token and example access URLs below are currently revealed in plaintext.",
+  "默认隐藏专属 Token，点击眼睛图标可明文查看；点击复制按钮将始终复制包含真实 Token 的可用地址。":
+    "Custom token is hidden by default — click the eye icon to reveal. Copy buttons always copy the usable URL containing the real token.",
+  "创建平台时自动生成的独立访问凭证，仅对当前平台生效；保存下方配置不会变更此 Token。":
+    "Dedicated access token auto-generated on platform creation and scoped only to this platform. Saving config changes below will not alter this token.",
+  "只读凭证 · 保存配置时保持不变": "Read-only · Preserved when saving config",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {

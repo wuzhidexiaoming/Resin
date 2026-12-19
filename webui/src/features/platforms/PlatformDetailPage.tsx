@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { AlertTriangle, ArrowLeft, Info, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -47,6 +47,7 @@ import {
 } from "./formModel";
 import { PlatformAccessPanel } from "./PlatformAccessPanel";
 import { PlatformMonitorPanel } from "./PlatformMonitorPanel";
+import { PlatformTokenDisplay } from "./PlatformTokenDisplay";
 import type { PlatformLease } from "./types";
 
 type PlatformDetailTab = "monitor" | "access" | "config" | "ops";
@@ -63,11 +64,23 @@ const DETAIL_TABS: Array<{ key: PlatformDetailTab; label: string; hint: string }
 ];
 
 export function PlatformDetailPage() {
-  const { t } = useI18n();
   const { platformId = "" } = useParams();
+  return <PlatformDetailPageContent key={platformId} platformId={platformId} />;
+}
+
+function PlatformDetailPageContent({ platformId }: { platformId: string }) {
+  const { t } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<PlatformDetailTab>("monitor");
+  const routeKey = `${location.search}${location.hash}`;
+  const defaultTab: PlatformDetailTab =
+    new URLSearchParams(location.search).get("tab") === "ops" ||
+    location.hash === `#${LEASE_MANAGEMENT_ANCHOR}`
+      ? "ops"
+      : "monitor";
+  const [tabOverride, setTabOverride] = useState<{ routeKey: string; tab: PlatformDetailTab } | null>(null);
+  const activeTab = tabOverride?.routeKey === routeKey ? tabOverride.tab : defaultTab;
+  const setActiveTab = (tab: PlatformDetailTab) => setTabOverride({ routeKey, tab });
   const [leasePage, setLeasePage] = useState(0);
   const [leasePageSize, setLeasePageSize] = useState<number>(() => readPageSize("platform-leases", LEASE_PAGE_SIZE_OPTIONS, LEASE_PAGE_SIZE_OPTIONS[0]));
   const [leaseSearch, setLeaseSearch] = useState("");
@@ -122,12 +135,16 @@ export function PlatformDetailPage() {
   const isLeasePageTransitioning = leaseQuery.isFetching && leaseQuery.isPlaceholderData;
   const visibleLeases = isLeasePageTransitioning ? [] : leases;
   const leaseTotalPages = Math.max(1, Math.ceil(leasesPage.total / leasePageSize));
+  const effectiveLeasePage = Math.min(leasePage, leaseTotalPages - 1);
 
   const editForm = useForm<PlatformFormValues>({
     resolver: zodResolver(platformFormSchema),
     defaultValues: defaultPlatformFormValues,
   });
-  const detailEmptyAccountBehavior = editForm.watch("reverse_proxy_empty_account_behavior");
+  const detailEmptyAccountBehavior = useWatch({
+    control: editForm.control,
+    name: "reverse_proxy_empty_account_behavior",
+  });
 
   useEffect(() => {
     if (!platform) {
@@ -137,32 +154,12 @@ export function PlatformDetailPage() {
   }, [platform, editForm]);
 
   useEffect(() => {
-    setLeasePage(0);
-    setLeaseSearch("");
-    setDebouncedLeaseSearch("");
-  }, [platformId]);
-
-  useEffect(() => {
     const timeoutID = window.setTimeout(() => {
       setDebouncedLeaseSearch(leaseSearch.trim());
       setLeasePage(0);
     }, LEASE_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timeoutID);
   }, [leaseSearch]);
-
-  useEffect(() => {
-    const maxPage = Math.max(0, Math.ceil(leasesPage.total / leasePageSize) - 1);
-    if (leasePage > maxPage) {
-      setLeasePage(maxPage);
-    }
-  }, [leasePage, leasePageSize, leasesPage.total]);
-
-  useEffect(() => {
-    const tab = new URLSearchParams(location.search).get("tab");
-    if (tab === "ops" || location.hash === `#${LEASE_MANAGEMENT_ANCHOR}`) {
-      setActiveTab("ops");
-    }
-  }, [location.hash, location.search]);
 
   useEffect(() => {
     if (activeTab !== "ops" || location.hash !== `#${LEASE_MANAGEMENT_ANCHOR}`) {
@@ -225,6 +222,7 @@ export function PlatformDetailPage() {
       return platform;
     },
     onSuccess: async (updated) => {
+      setLeasePage(0);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["platform-monitor"] }),
         queryClient.invalidateQueries({ queryKey: ["platform-leases", updated.id] }),
@@ -245,6 +243,9 @@ export function PlatformDetailPage() {
       return lease;
     },
     onSuccess: async (lease) => {
+      if (leases.length <= 1 && leasePage > 0) {
+        setLeasePage((prev) => Math.max(0, prev - 1));
+      }
       if (platform) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["platform-monitor"] }),
@@ -517,7 +518,11 @@ export function PlatformDetailPage() {
                 aria-labelledby="platform-tab-access"
                 className="platform-detail-panel"
               >
-                <PlatformAccessPanel platformName={platform.name} />
+                <PlatformAccessPanel
+                  key={platform.id}
+                  platformName={platform.name}
+                  platformToken={platform.proxy_token}
+                />
               </div>
             ) : null}
 
@@ -531,6 +536,31 @@ export function PlatformDetailPage() {
                 <div className="platform-drawer-section-head">
                   <h4>{t("平台配置")}</h4>
                   <p>{t("修改过滤策略与路由策略后点击保存。")}</p>
+                </div>
+
+                <div className="platform-config-token-card">
+                  <div className="platform-config-token-head">
+                    <span className="field-label field-label-with-info">
+                      <span>{t("平台专属 Token")}</span>
+                      <span
+                        className="subscription-info-icon"
+                        title={t("创建平台时自动生成的独立访问凭证，仅对当前平台生效；保存下方配置不会变更此 Token。")}
+                        aria-label={t("创建平台时自动生成的独立访问凭证，仅对当前平台生效；保存下方配置不会变更此 Token。")}
+                        tabIndex={0}
+                      >
+                        <Info size={13} aria-hidden="true" />
+                      </span>
+                    </span>
+                    <span className="platform-config-token-hint">
+                      {t("只读凭证 · 保存配置时保持不变")}
+                    </span>
+                  </div>
+                  <PlatformTokenDisplay
+                    key={platform.id}
+                    token={platform.proxy_token}
+                    variant="default"
+                    platformName={platform.name}
+                  />
                 </div>
 
                 <form className="form-grid platform-config-form" onSubmit={onEditSubmit}>
@@ -781,7 +811,7 @@ export function PlatformDetailPage() {
                   ) : null}
 
                   <OffsetPagination
-                    page={leasePage}
+                    page={effectiveLeasePage}
                     totalPages={leaseTotalPages}
                     totalItems={leasesPage.total}
                     pageSize={leasePageSize}

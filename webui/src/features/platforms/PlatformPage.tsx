@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -49,6 +49,7 @@ import {
   toPlatformCreateInput,
   type PlatformFormValues,
 } from "./formModel";
+import { PlatformTokenDisplay } from "./PlatformTokenDisplay";
 import {
   ALL_NODES_INDEX_QUERY_KEY,
   ALL_PLATFORMS_QUERY_KEY,
@@ -249,7 +250,10 @@ export function PlatformPage() {
     resolver: zodResolver(platformFormSchema),
     defaultValues: defaultPlatformFormValues,
   });
-  const createEmptyAccountBehavior = createForm.watch("reverse_proxy_empty_account_behavior");
+  const createEmptyAccountBehavior = useWatch({
+    control: createForm.control,
+    name: "reverse_proxy_empty_account_behavior",
+  });
 
   const createMutation = useMutation({
     mutationFn: (input: ReturnType<typeof toPlatformCreateInput>) => createPlatform(input),
@@ -300,6 +304,7 @@ export function PlatformPage() {
     const value = buildSingleNodeProxyString({
       platformName: platform.name,
       format: copyFormat,
+      proxyToken: platform.proxy_token,
       proxyTokenSet,
       publicProxyHost,
       fallbackPort: resinPort,
@@ -814,6 +819,14 @@ export function PlatformPage() {
                   )}
                 </div>
 
+                <PlatformTokenDisplay
+                  token={platform.proxy_token}
+                  variant="compact"
+                  label={t("专属 Token")}
+                  platformName={platform.name}
+                  className="platform-tile-token"
+                />
+
                 <div className="platform-tile-foot">
                   <span className="platform-tile-meta">
                     {t("{{count}} 个可用节点", { count: platform.routable_node_count })}
@@ -994,6 +1007,11 @@ export function PlatformPage() {
                   {t("支持反选：以 ! 开头可排除地区（如 !hk）。可与正选混用，最终结果为“先正选再排除”。")}
                 </p>
               </div>
+
+              <p className="platform-token-auto-note field-span-2">
+                <Info size={13} aria-hidden="true" />
+                <span>{t("创建后将自动生成仅对当前平台生效的专属 Token")}</span>
+              </p>
 
               <div className="detail-actions">
                 <Button type="submit" disabled={createMutation.isPending}>

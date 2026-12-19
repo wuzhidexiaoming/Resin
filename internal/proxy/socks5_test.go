@@ -944,3 +944,147 @@ func TestSocks5Inbound_HandshakeTimeoutInterruptsStalledSession(t *testing.T) {
 
 	_ = clientConn.Close()
 }
+
+func TestSocks5Inbound_PerPlatformTokenAuthAndIsolation(t *testing.T) {
+	lookup := newAuthTestPlatformLookup()
+	emitter := newMockEventEmitter()
+	inbound := NewSocks5Inbound(Socks5InboundConfig{
+		ProxyToken:     "global-tok",
+		PlatformLookup: lookup,
+		Events:         emitter,
+	})
+
+	cases := []struct {
+		name       string
+		username   string
+		password   string
+		wantStatus byte
+	}{
+		{name: "platA_own_token", username: "PlatformA", password: "plat-a-token", wantStatus: socks5UserPassStatusSuccess},
+		{name: "platA_dot_acct_own_token", username: "PlatformA.acct1", password: "plat-a-token", wantStatus: socks5UserPassStatusSuccess},
+		{name: "platA_colon_acct_own_token", username: "PlatformA:acct1", password: "plat-a-token", wantStatus: socks5UserPassStatusSuccess},
+		{name: "default_empty_own_token", username: "", password: "default-plat-token", wantStatus: socks5UserPassStatusSuccess},
+		{name: "default_named_own_token", username: "Default", password: "default-plat-token", wantStatus: socks5UserPassStatusSuccess},
+		{name: "default_dot_acct_own_token", username: ".acct1", password: "default-plat-token", wantStatus: socks5UserPassStatusSuccess},
+		{name: "global_token_any_plat", username: "PlatformB.acct1", password: "global-tok", wantStatus: socks5UserPassStatusSuccess},
+
+		// Cross-platform isolation: MUST fail with 0x01
+		{name: "platA_token_on_platB", username: "PlatformB", password: "plat-a-token", wantStatus: socks5UserPassStatusFailure},
+		{name: "platA_token_on_platB_acct", username: "PlatformB.acct1", password: "plat-a-token", wantStatus: socks5UserPassStatusFailure},
+		{name: "platA_token_on_default_empty", username: "", password: "plat-a-token", wantStatus: socks5UserPassStatusFailure},
+		{name: "platA_token_on_Default", username: "Default", password: "plat-a-token", wantStatus: socks5UserPassStatusFailure},
+		{name: "platA_token_on_unknown", username: "Unknown", password: "plat-a-token", wantStatus: socks5UserPassStatusFailure},
+		{name: "default_token_on_platA", username: "PlatformA", password: "default-plat-token", wantStatus: socks5UserPassStatusFailure},
+		{name: "empty_password_on_platNoToken", username: "PlatformNoToken", password: "", wantStatus: socks5UserPassStatusFailure},
+		{name: "empty_password_on_platA", username: "PlatformA", password: "", wantStatus: socks5UserPassStatusFailure},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, reader, done := startSocks5Session(t, inbound)
+			defer clientConn.Close()
+
+			writeAll(t, clientConn, []byte{socks5Version, 2, socks5MethodNoAuth, socks5MethodUserPass})
+			methodReply := readExactly(t, reader, 2)
+			if methodReply[1] != socks5MethodUserPass {
+				t.Fatalf("selected method = %d, want %d", methodReply[1], socks5MethodUserPass)
+			}
+
+			writeAll(t, clientConn, socks5UserPassPacket(tc.username, tc.password))
+			authReply := readExactly(t, reader, 2)
+			if authReply[0] != socks5UserPassVersion || authReply[1] != tc.wantStatus {
+				t.Fatalf("auth reply = %v, want status %d", authReply, tc.wantStatus)
+			}
+
+			_ = clientConn.Close()
+			<-done
+		})
+	}
+}
+
+func TestSocks5Inbound_AuthDisabled_PlatformTokenDoesNotPolluteAccount(t *testing.T) {
+	env := newProxyE2EEnv(t)
+	emitter := newMockEventEmitter()
+	health := &mockHealthRecorder{}
+
+	targetLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen target: %v", err)
+	}
+	defer targetLn.Close()
+
+	targetDone := make(chan struct{})
+	go func() {
+		defer close(targetDone)
+		conn, err := targetLn.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(conn, conn)
+	}()
+
+	setProxyE2EOutboundDialFunc(t, env, func(ctx context.Context, network string, _ M.Socksaddr) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, targetLn.Addr().String())
+	})
+
+	plat, ok := env.pool.GetPlatformByName("plat")
+	if !ok {
+		t.Fatal("expected test platform 'plat' in e2e env")
+	}
+	plat.ProxyToken = "plat-own-token"
+
+	inbound := NewSocks5Inbound(Socks5InboundConfig{
+		ProxyToken:     "",
+		Router:         env.router,
+		Pool:           env.pool,
+		PlatformLookup: env.pool,
+		Health:         health,
+		Events:         emitter,
+	})
+
+	clientConn, serverConn := net.Pipe()
+	done := make(chan struct{})
+	ctx := ContextWithInboundPolicy(context.Background(), InboundPolicy{RequireProxyAuthInfo: true})
+	go func() {
+		defer close(done)
+		inbound.ServeConnContext(ctx, serverConn)
+	}()
+	reader := bufio.NewReader(clientConn)
+
+	// Simulate socks5h://plat:plat-own-token@host offering NoAuth + UserPass.
+	writeAll(t, clientConn, []byte{socks5Version, 2, socks5MethodNoAuth, socks5MethodUserPass})
+	if got := readExactly(t, reader, 2); got[1] != socks5MethodUserPass {
+		t.Fatalf("selected method = %d, want %d", got[1], socks5MethodUserPass)
+	}
+	writeAll(t, clientConn, socks5UserPassPacket("plat", "plat-own-token"))
+	if got := readExactly(t, reader, 2); got[1] != socks5UserPassStatusSuccess {
+		t.Fatalf("auth status = %d, want success", got[1])
+	}
+	writeAll(t, clientConn, socks5ConnectIPv4Packet(targetLn.Addr().String()))
+	if got := readExactly(t, reader, 10); got[1] != socks5ReplySucceeded {
+		t.Fatalf("connect reply = %v, want success", got)
+	}
+
+	writeAll(t, clientConn, []byte("ok"))
+	if got := readExactly(t, reader, 2); string(got) != "ok" {
+		t.Fatalf("echo = %q, want ok", string(got))
+	}
+
+	_ = clientConn.Close()
+	<-done
+	<-targetDone
+
+	select {
+	case logEv := <-emitter.logCh:
+		if logEv.Account != "" {
+			t.Fatalf("Account polluted with platform token: got %q, want empty", logEv.Account)
+		}
+		if logEv.PlatformName != "plat" {
+			t.Fatalf("PlatformName = %q, want plat", logEv.PlatformName)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected request log event")
+	}
+}

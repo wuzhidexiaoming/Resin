@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Resinat/Resin/internal/proxy"
 	"github.com/Resinat/Resin/internal/service"
 )
 
@@ -21,12 +22,24 @@ func NewTokenActionHandler(proxyToken string, cp *service.ControlPlaneService, a
 	mux := http.NewServeMux()
 	mux.Handle("POST /{token}/api/v1/{platform}/actions/inherit-lease", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := PathParam(r, "token")
-		if proxyToken != "" && token != proxyToken {
-			http.NotFound(w, r)
-			return
+		platformName := strings.TrimSpace(PathParam(r, "platform"))
+		if proxyToken != "" {
+			var platLook proxy.PlatformLookup
+			if cp.Pool != nil {
+				platLook = cp.Pool
+			}
+			authorized := false
+			if platformName != "" {
+				authorized = proxy.ValidateProxyToken(proxyToken, platLook, platformName, token)
+			} else {
+				authorized = proxy.ValidateProxyToken(proxyToken, nil, "", token)
+			}
+			if !authorized {
+				http.NotFound(w, r)
+				return
+			}
 		}
 
-		platformName := strings.TrimSpace(PathParam(r, "platform"))
 		if platformName == "" {
 			writeInvalidArgument(w, "platform: must be non-empty")
 			return

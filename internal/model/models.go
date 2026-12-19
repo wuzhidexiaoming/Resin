@@ -7,6 +7,7 @@ import "encoding/json"
 type Platform struct {
 	ID                               string `json:"id"`
 	Name                             string `json:"name"`
+	ProxyToken                       string `json:"proxy_token"`
 	StickyTTLNs                      int64  `json:"sticky_ttl_ns"`
 	RegexFilters                     []string
 	RegionFilters                    []string

@@ -12,6 +12,7 @@ import (
 func newEndpointInboundMux(
 	currentEndpoint func() model.Endpoint,
 	proxyToken string,
+	platLook proxy.PlatformLookup,
 	forward, reverse, apiHandler, tokenActionHandler http.Handler,
 ) http.Handler {
 	if forward == nil {
@@ -51,7 +52,7 @@ func newEndpointInboundMux(
 			apiHandler.ServeHTTP(w, r)
 			return
 		}
-		if shouldRouteTokenAPI(r, proxyToken) {
+		if shouldRouteTokenAPI(r, proxyToken, platLook) {
 			if !endpoint.AllowProxy {
 				writeEndpointCapabilityDisabled(w)
 				return
@@ -63,7 +64,7 @@ func newEndpointInboundMux(
 			writeEndpointCapabilityDisabled(w)
 			return
 		}
-		if shouldRejectReverseProxyByToken(r, proxyToken) {
+		if shouldRejectReverseProxyByToken(r, proxyToken, platLook) {
 			writeInboundAuthFailed(w)
 			return
 		}
@@ -92,7 +93,7 @@ func shouldRouteForwardProxy(r *http.Request) bool {
 	return strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://")
 }
 
-func shouldRouteTokenAPI(r *http.Request, proxyToken string) bool {
+func shouldRouteTokenAPI(r *http.Request, proxyToken string, platLook proxy.PlatformLookup) bool {
 	if r == nil {
 		return false
 	}
@@ -104,14 +105,32 @@ func shouldRouteTokenAPI(r *http.Request, proxyToken string) bool {
 	if !ok {
 		return false
 	}
-	if proxyToken != "" && token != proxyToken {
+	apiSeg, ok := decodePathSegment(segments[1])
+	if !ok || apiSeg != "api" {
 		return false
 	}
-	apiSeg, ok := decodePathSegment(segments[1])
-	return ok && apiSeg == "api"
+	if proxyToken == "" || proxy.ValidateProxyToken(proxyToken, nil, "", token) {
+		return true
+	}
+	if len(segments) < 4 {
+		return false
+	}
+	v1Seg, ok := decodePathSegment(segments[2])
+	if !ok || v1Seg != "v1" {
+		return false
+	}
+	platformSeg, ok := decodePathSegment(segments[3])
+	if !ok {
+		return false
+	}
+	platformName := strings.TrimSpace(platformSeg)
+	if platformName == "" {
+		return false
+	}
+	return proxy.ValidateProxyToken(proxyToken, platLook, platformName, token)
 }
 
-func shouldRejectReverseProxyByToken(r *http.Request, proxyToken string) bool {
+func shouldRejectReverseProxyByToken(r *http.Request, proxyToken string, platLook proxy.PlatformLookup) bool {
 	if proxyToken == "" || r == nil {
 		return false
 	}
@@ -124,7 +143,18 @@ func shouldRejectReverseProxyByToken(r *http.Request, proxyToken string) bool {
 		// Keep malformed percent-encoding behavior in reverse parser.
 		return false
 	}
-	return token != proxyToken
+	if proxy.ValidateProxyToken(proxyToken, nil, "", token) {
+		return false
+	}
+	if len(segments) < 2 {
+		return true
+	}
+	identity, ok := decodePathSegment(segments[1])
+	if !ok {
+		return true
+	}
+	platName, _ := proxy.ParseV1PlatformAccountIdentity(identity)
+	return !proxy.ValidateProxyToken(proxyToken, platLook, platName, token)
 }
 
 func writeInboundAuthFailed(w http.ResponseWriter) {

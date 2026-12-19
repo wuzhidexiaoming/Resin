@@ -20,6 +20,7 @@ type ForwardProxyConfig struct {
 	ProxyToken        string
 	Router            *routing.Router
 	Pool              outbound.PoolAccessor
+	PlatformLookup    PlatformLookup
 	Health            HealthRecorder
 	Events            EventEmitter
 	MetricsSink       MetricsEventSink
@@ -34,6 +35,7 @@ type ForwardProxy struct {
 	token             string
 	router            *routing.Router
 	pool              outbound.PoolAccessor
+	platLook          PlatformLookup
 	health            HealthRecorder
 	events            EventEmitter
 	metricsSink       MetricsEventSink
@@ -60,6 +62,7 @@ func NewForwardProxy(cfg ForwardProxyConfig) *ForwardProxy {
 		token:           cfg.ProxyToken,
 		router:          cfg.Router,
 		pool:            cfg.Pool,
+		platLook:        resolvePlatformLookup(cfg.PlatformLookup, cfg.Pool),
 		health:          cfg.Health,
 		events:          ev,
 		metricsSink:     cfg.MetricsSink,
@@ -67,6 +70,13 @@ func NewForwardProxy(cfg ForwardProxyConfig) *ForwardProxy {
 		transportPool:   transportPool,
 		bypass:          NewTargetBypassMatcher(cfg.ProxyBypassRules),
 	}
+}
+
+func (p *ForwardProxy) platformLookup() PlatformLookup {
+	if p == nil {
+		return nil
+	}
+	return resolvePlatformLookup(p.platLook, p.pool)
 }
 
 func (p *ForwardProxy) outboundHTTPTransport(routed routedOutbound) (*http.Transport, *ProxyError) {
@@ -111,7 +121,7 @@ func (p *ForwardProxy) authenticateV1(r *http.Request) (string, string, *ProxyEr
 		if requireProxyAuthInfo(r) && !hasBasicUserInfo(credential) {
 			return "", "", ErrAuthRequired
 		}
-		platName, account := parseForwardCredentialV1WhenAuthDisabled(credential)
+		platName, account := parseForwardCredentialV1WhenAuthDisabledWithLookup(credential, p.platformLookup())
 		return platName, account, nil
 	}
 
@@ -120,7 +130,7 @@ func (p *ForwardProxy) authenticateV1(r *http.Request) (string, string, *ProxyEr
 		return "", "", ErrAuthRequired
 	}
 	token, platName, account := parseForwardCredentialV1(credential)
-	if token != p.token {
+	if !ValidateProxyToken(p.token, p.platformLookup(), platName, token) {
 		return "", "", ErrAuthFailed
 	}
 	return platName, account, nil

@@ -1008,3 +1008,32 @@ func TestMarkNodeRemovedDirty_DeletesStaticDynamicAndLatency(t *testing.T) {
 		t.Fatalf("node_latency not deleted: %+v", latencies)
 	}
 }
+
+func TestBootstrapTopology_DefaultPlatformGetsGeneratedProxyToken(t *testing.T) {
+	engine, closer, err := state.PersistenceBootstrap(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatalf("PersistenceBootstrap: %v", err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	subManager, pool := newBootstrapTestRuntime(config.NewDefaultRuntimeConfig())
+	if err := bootstrapTopology(engine, subManager, pool, newDefaultPlatformEnvConfig()); err != nil {
+		t.Fatalf("bootstrapTopology: %v", err)
+	}
+
+	stored, err := engine.GetPlatform(platform.DefaultPlatformID)
+	if err != nil {
+		t.Fatalf("GetPlatform(Default): %v", err)
+	}
+	if err := platform.ValidateProxyToken(stored.ProxyToken); err != nil {
+		t.Fatalf("Default platform stored invalid proxy_token %q: %v", stored.ProxyToken, err)
+	}
+
+	runtimePlat, ok := pool.GetPlatform(platform.DefaultPlatformID)
+	if !ok {
+		t.Fatal("Default platform missing from pool")
+	}
+	if runtimePlat.ProxyToken != stored.ProxyToken {
+		t.Fatalf("Default runtime proxy_token = %q, want %q", runtimePlat.ProxyToken, stored.ProxyToken)
+	}
+}
