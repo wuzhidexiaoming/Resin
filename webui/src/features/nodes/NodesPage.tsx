@@ -9,6 +9,7 @@ import { DataTable } from "../../components/ui/DataTable";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
+import { SearchableSelect, type SearchableSelectOption } from "../../components/ui/SearchableSelect";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { ToastContainer } from "../../components/ui/Toast";
@@ -38,6 +39,7 @@ import {
 } from "../platforms/singleNodePlatform";
 import type { Platform } from "../platforms/types";
 import { listSubscriptions } from "../subscriptions/api";
+import type { Subscription } from "../subscriptions/types";
 import { getEnvConfig } from "../systemConfig/api";
 import { getNode, listNodes, probeEgress, probeLatency } from "./api";
 import type { NodeSummary } from "./types";
@@ -68,6 +70,7 @@ const defaultFilterDraft: NodeFilterDraft = {
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100, 200, 500, 1000, 2000, 5000] as const;
 const EMPTY_PLATFORMS: Platform[] = [];
+const EMPTY_SUBSCRIPTIONS: Subscription[] = [];
 
 function parseBoolParam(value: string | null): boolean | undefined {
   if (value === null) {
@@ -662,7 +665,7 @@ export function NodesPage() {
     },
     staleTime: 60_000,
   });
-  const subscriptions = subscriptionsQuery.data ?? [];
+  const subscriptions = subscriptionsQuery.data ?? EMPTY_SUBSCRIPTIONS;
 
   const nodesQuery = useQuery({
     queryKey: ["nodes", activeFilters, sortBy, sortOrder, page, pageSize],
@@ -698,6 +701,47 @@ export function NodesPage() {
   const singleNodeIndex = useMemo(
     () => buildSingleNodeIndex(platforms, indexNodes),
     [platforms, indexNodes]
+  );
+
+  const platformFilterOptions = useMemo<SearchableSelectOption[]>(
+    () => [
+      { value: "", label: t("无限制") },
+      ...platforms.map((platform) => {
+        const singleMeta = singleNodeIndex.byPlatformId.get(platform.id);
+        return {
+          value: platform.id,
+          label: platform.name,
+          description: singleMeta?.targetTag,
+          meta: String(platform.routable_node_count),
+          keywords: singleMeta ? [singleMeta.targetTag] : undefined,
+        };
+      }),
+    ],
+    [platforms, singleNodeIndex, t]
+  );
+
+  const subscriptionFilterOptions = useMemo<SearchableSelectOption[]>(
+    () => [
+      { value: "", label: t("全部") },
+      ...subscriptions.map((subscription) => ({
+        value: subscription.id,
+        label: subscription.name,
+        meta: String(subscription.node_count),
+      })),
+    ],
+    [subscriptions, t]
+  );
+
+  const regionFilterOptions = useMemo<SearchableSelectOption[]>(
+    () => [
+      { value: "", label: t("全部") },
+      ...allRegions.map((region) => ({
+        value: region.code,
+        label: region.name,
+        keywords: region.keywords,
+      })),
+    ],
+    [allRegions, t]
   );
   const orphanedCount = allNodesComplete ? singleNodeIndex.orphanedPlatforms.length : 0;
 
@@ -1256,57 +1300,42 @@ export function NodesPage() {
               <label htmlFor="node-platform-id" className="inline-filter-label">
                 {t("被此平台路由")}
               </label>
-              <Select
+              <SearchableSelect
                 id="node-platform-id"
                 value={draftFilters.platform_id}
-                onChange={(event) => handleFilterChange("platform_id", event.target.value)}
+                options={platformFilterOptions}
+                onChange={(nextValue) => handleFilterChange("platform_id", nextValue)}
+                searchPlaceholder={t("搜索平台名或节点标签...")}
                 className="inline-filter-control"
-              >
-                <option value="">{t("无限制")}</option>
-                {platforms.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
+              />
             </div>
 
             <div className="nodes-filter-item">
               <label htmlFor="node-subscription-id" className="inline-filter-label">
                 {t("来自此订阅")}
               </label>
-              <Select
+              <SearchableSelect
                 id="node-subscription-id"
                 value={draftFilters.subscription_id}
-                onChange={(event) => handleFilterChange("subscription_id", event.target.value)}
+                options={subscriptionFilterOptions}
+                onChange={(nextValue) => handleFilterChange("subscription_id", nextValue)}
+                searchPlaceholder={t("搜索订阅...")}
                 className="inline-filter-control"
-              >
-                <option value="">{t("全部")}</option>
-                {subscriptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </Select>
+              />
             </div>
 
             <div className="nodes-filter-item">
               <label htmlFor="node-region" className="inline-filter-label">
                 {t("区域")}
               </label>
-              <Select
+              <SearchableSelect
                 id="node-region"
                 value={draftFilters.region}
-                onChange={(event) => handleFilterChange("region", event.target.value)}
+                options={regionFilterOptions}
+                onChange={(nextValue) => handleFilterChange("region", nextValue)}
+                searchPlaceholder={t("搜索区域或代码...")}
                 className="inline-filter-control"
-              >
-                <option value="">{t("全部")}</option>
-                {allRegions.map((r) => (
-                  <option key={r.code} value={r.code}>
-                    {r.name}
-                  </option>
-                ))}
-              </Select>
+              />
             </div>
 
             <div className="nodes-filter-item">

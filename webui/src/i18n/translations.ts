@@ -890,6 +890,14 @@ Note: Once enabled, requests without authentication information are rejected ins
   "创建平台时自动生成的独立访问凭证，仅对当前平台生效；保存下方配置不会变更此 Token。":
     "Dedicated access token auto-generated on platform creation and scoped only to this platform. Saving config changes below will not alter this token.",
   "只读凭证 · 保存配置时保持不变": "Read-only · Preserved when saving config",
+  "请选择": "Select...",
+  "输入关键字搜索...": "Type to search...",
+  "无匹配选项": "No matching options",
+  "清空搜索": "Clear search",
+  "搜索平台名或节点标签...": "Search platform name or node tag...",
+  "搜索订阅...": "Search subscriptions...",
+  "搜索区域或代码...": "Search region or code...",
+  "选项列表": "Options",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {
