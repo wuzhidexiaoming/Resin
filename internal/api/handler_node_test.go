@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/Resinat/Resin/internal/config"
+	"github.com/Resinat/Resin/internal/ipquality"
 	"github.com/Resinat/Resin/internal/netutil"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/probe"
@@ -281,5 +283,128 @@ func TestHandleListNodes_EnabledFilter(t *testing.T) {
 	body = decodeJSONMap(t, rec)
 	if body["total"] != float64(1) {
 		t.Fatalf("enabled=false total: got %v, want 1", body["total"])
+	}
+}
+
+func TestHandleProbeIPQuality_AndFiltersSorting(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+
+	sub := subscription.NewSubscription("11111111-1111-1111-1111-111111111111", "sub-a", "https://example.com/a", true, false)
+	cp.SubMgr.Register(sub)
+
+	rawClean := `{"type":"ss","server":"1.1.1.1","port":443}`
+	rawRisky := `{"type":"ss","server":"2.2.2.2","port":443}`
+	rawUnprobed := `{"type":"ss","server":"3.3.3.3","port":443}`
+	addNodeForNodeListTestWithTag(t, cp, sub, rawClean, "198.51.100.1", "alpha-clean")
+	addNodeForNodeListTestWithTag(t, cp, sub, rawRisky, "198.51.100.2", "beta-risky")
+	addNodeForNodeListTestWithTag(t, cp, sub, rawUnprobed, "198.51.100.3", "gamma-unprobed")
+	markNodeHealthyForNodeListTest(t, cp, rawClean)
+	markNodeHealthyForNodeListTest(t, cp, rawRisky)
+
+	hashClean := node.HashFromRawOptions([]byte(rawClean))
+	hashRisky := node.HashFromRawOptions([]byte(rawRisky))
+
+	fetchCount := 0
+	cp.IPQuality = ipquality.NewService(ipquality.Config{
+		Pool:  cp.Pool,
+		Store: cp.Engine,
+		Providers: []ipquality.Provider{
+			&ipquality.IPPureProvider{},
+		},
+		Fetch: func(_ context.Context, h node.Hash, _ string) (netutil.OutboundHTTPResult, error) {
+			fetchCount++
+			if h == hashClean {
+				return netutil.OutboundHTTPResult{
+					Body: []byte(`{"ip":"198.51.100.1","fraudScore":10,"isResidential":true,"isBroadcast":false,"countryCode":"US","asn":7922,"asOrganization":"Comcast"}`),
+				}, nil
+			}
+			return netutil.OutboundHTTPResult{
+				Body: []byte(`{"ip":"198.51.100.2","fraudScore":82,"isResidential":false,"isBroadcast":true,"countryCode":"JP","asn":14061,"asOrganization":"DO"}`),
+			}, nil
+		},
+	})
+
+	// 1. Probe clean node (empty body).
+	rec := doJSONRequest(t, srv, http.MethodPost, "/api/v1/nodes/"+hashClean.Hex()+"/actions/probe-ip-quality", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe clean status: got %d, body=%s", rec.Code, rec.Body.String())
+	}
+	res1 := decodeJSONMap(t, rec)
+	if res1["cached"] != false {
+		t.Fatalf("expected cached=false, got %v", res1["cached"])
+	}
+
+	// 2. Second probe without force returns cached=true.
+	rec = doJSONRequest(t, srv, http.MethodPost, "/api/v1/nodes/"+hashClean.Hex()+"/actions/probe-ip-quality", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe clean cached status: got %d, body=%s", rec.Code, rec.Body.String())
+	}
+	resCached := decodeJSONMap(t, rec)
+	if resCached["cached"] != true || fetchCount != 1 {
+		t.Fatalf("expected cached=true & fetchCount=1, got cached=%v fetchCount=%d", resCached["cached"], fetchCount)
+	}
+
+	// 3. Probe with JSON body force=true bypasses cache.
+	rec = doJSONRequest(t, srv, http.MethodPost, "/api/v1/nodes/"+hashClean.Hex()+"/actions/probe-ip-quality", map[string]any{"force": true}, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe clean forced status: got %d, body=%s", rec.Code, rec.Body.String())
+	}
+	resForced := decodeJSONMap(t, rec)
+	if resForced["cached"] != false || fetchCount != 2 {
+		t.Fatalf("expected cached=false & fetchCount=2, got cached=%v fetchCount=%d", resForced["cached"], fetchCount)
+	}
+
+	// 4. Probe risky node via query ?force=true.
+	rec = doJSONRequest(t, srv, http.MethodPost, "/api/v1/nodes/"+hashRisky.Hex()+"/actions/probe-ip-quality?force=true", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe risky status: got %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Filter by ip_quality_probed, ip_risk_level, ip_type, ip_native_type.
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?ip_quality_probed=true", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filter probed status: got %d", rec.Code)
+	}
+	if decodeJSONMap(t, rec)["total"] != float64(2) {
+		t.Fatalf("expected 2 probed nodes")
+	}
+
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?ip_quality_probed=false", nil, true)
+	if decodeJSONMap(t, rec)["total"] != float64(1) {
+		t.Fatalf("expected 1 unprobed node")
+	}
+
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?ip_risk_level=very_low&ip_type=residential&ip_native_type=native", nil, true)
+	if decodeJSONMap(t, rec)["total"] != float64(1) {
+		t.Fatalf("expected 1 clean residential native node")
+	}
+
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?ip_risk_level=invalid", nil, true)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid ip_risk_level, got %d", rec.Code)
+	}
+
+	// 6. Sort by ip_risk_score asc and desc: unprobed node MUST remain last in both!
+	for _, tc := range []struct {
+		order    string
+		wantTags []string
+	}{
+		{order: "asc", wantTags: []string{"sub-a/alpha-clean", "sub-a/beta-risky", "sub-a/gamma-unprobed"}},
+		{order: "desc", wantTags: []string{"sub-a/beta-risky", "sub-a/alpha-clean", "sub-a/gamma-unprobed"}},
+	} {
+		rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?sort_by=ip_risk_score&sort_order="+tc.order, nil, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sort %s status: got %d, body=%s", tc.order, rec.Code, rec.Body.String())
+		}
+		items := decodeJSONMap(t, rec)["items"].([]any)
+		if len(items) != 3 {
+			t.Fatalf("sort %s len=%d", tc.order, len(items))
+		}
+		for i, wantTag := range tc.wantTags {
+			gotTag := items[i].(map[string]any)["display_tag"].(string)
+			if gotTag != wantTag {
+				t.Fatalf("sort %s index %d: got %q, want %q", tc.order, i, gotTag, wantTag)
+			}
+		}
 	}
 }

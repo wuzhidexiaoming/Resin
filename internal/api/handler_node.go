@@ -1,13 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Resinat/Resin/internal/ipquality"
 	"github.com/Resinat/Resin/internal/service"
 )
 
@@ -52,6 +56,28 @@ func compareNodeSummaries(sortBy string, a, b service.NodeSummary) int {
 }
 
 func sortNodeSummaries(nodes []service.NodeSummary, sorting Sorting) {
+	if sorting.SortBy == "ip_risk_score" {
+		slices.SortStableFunc(nodes, func(a, b service.NodeSummary) int {
+			aHas := a.IPQuality != nil && a.IPQuality.RiskScore != nil
+			bHas := b.IPQuality != nil && b.IPQuality.RiskScore != nil
+			if aHas != bHas {
+				if aHas {
+					return -1
+				}
+				return 1
+			}
+			if aHas && bHas {
+				if order := cmp.Compare(*a.IPQuality.RiskScore, *b.IPQuality.RiskScore); order != 0 {
+					return applySortOrder(order, sorting.SortOrder)
+				}
+			}
+			if order := strings.Compare(nodeTagSortKey(a), nodeTagSortKey(b)); order != 0 {
+				return order
+			}
+			return strings.Compare(a.NodeHash, b.NodeHash)
+		})
+		return
+	}
 	slices.SortStableFunc(nodes, func(a, b service.NodeSummary) int {
 		return applySortOrder(compareNodeSummaries(sorting.SortBy, a, b), sorting.SortOrder)
 	})
@@ -146,13 +172,44 @@ func HandleListNodes(cp *service.ControlPlaneService) http.HandlerFunc {
 			filters.ProbedSince = &t
 		}
 
+		ipQualityProbed, ok := parseBoolQueryOrWriteInvalid(w, r, "ip_quality_probed")
+		if !ok {
+			return
+		}
+		filters.IPQualityProbed = ipQualityProbed
+
+		if v := strings.TrimSpace(q.Get("ip_risk_level")); v != "" {
+			level, valid := ipquality.ParseRiskLevel(v)
+			if !valid {
+				writeInvalidArgument(w, "ip_risk_level: invalid value")
+				return
+			}
+			filters.IPRiskLevel = &level
+		}
+		if v := strings.TrimSpace(q.Get("ip_type")); v != "" {
+			ipType, valid := ipquality.ParseIPType(v)
+			if !valid {
+				writeInvalidArgument(w, "ip_type: invalid value")
+				return
+			}
+			filters.IPType = &ipType
+		}
+		if v := strings.TrimSpace(q.Get("ip_native_type")); v != "" {
+			nativeType, valid := ipquality.ParseNativeType(v)
+			if !valid {
+				writeInvalidArgument(w, "ip_native_type: invalid value")
+				return
+			}
+			filters.IPNativeType = &nativeType
+		}
+
 		nodes, err := cp.ListNodes(filters)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 
-		sorting, ok := parseSortingOrWriteInvalid(w, r, []string{"tag", "created_at", "failure_count", "region"}, "tag", "asc")
+		sorting, ok := parseSortingOrWriteInvalid(w, r, []string{"tag", "created_at", "failure_count", "region", "ip_risk_score"}, "tag", "asc")
 		if !ok {
 			return
 		}
@@ -204,6 +261,54 @@ func HandleProbeLatency(cp *service.ControlPlaneService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		hash := PathParam(r, "hash")
 		result, err := cp.ProbeLatency(hash)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, result)
+	}
+}
+
+type probeIPQualityRequest struct {
+	Force *bool `json:"force"`
+}
+
+// HandleProbeIPQuality returns a handler for POST /api/v1/nodes/{hash}/actions/probe-ip-quality.
+func HandleProbeIPQuality(cp *service.ControlPlaneService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		hash := PathParam(r, "hash")
+
+		force := false
+		if qForce, ok := parseBoolQueryOrWriteInvalid(w, r, "force"); !ok {
+			return
+		} else if qForce != nil {
+			force = *qForce
+		}
+
+		if r.Body != nil {
+			raw, ok := readRawBodyOrWriteInvalid(w, r)
+			if !ok {
+				return
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				var req probeIPQualityRequest
+				dec := json.NewDecoder(bytes.NewReader(raw))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&req); err != nil {
+					writeInvalidArgument(w, "invalid request body: "+err.Error())
+					return
+				}
+				if err := dec.Decode(&struct{}{}); err != io.EOF {
+					writeInvalidArgument(w, "invalid request body: must contain a single JSON value")
+					return
+				}
+				if req.Force != nil {
+					force = *req.Force
+				}
+			}
+		}
+
+		result, err := cp.ProbeIPQuality(r.Context(), hash, force)
 		if err != nil {
 			writeServiceError(w, err)
 			return

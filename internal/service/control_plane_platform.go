@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Resinat/Resin/internal/ipquality"
 	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/platform"
@@ -650,9 +651,10 @@ type NodeSummary struct {
 	LastEgressUpdate                 string    `json:"last_egress_update,omitempty"`
 	LastLatencyProbeAttempt          string    `json:"last_latency_probe_attempt,omitempty"`
 	LastAuthorityLatencyProbeAttempt string    `json:"last_authority_latency_probe_attempt,omitempty"`
-	ReferenceLatencyMs               *float64  `json:"reference_latency_ms,omitempty"`
-	LastEgressUpdateAttempt          string    `json:"last_egress_update_attempt,omitempty"`
-	Tags                             []NodeTag `json:"tags"`
+	ReferenceLatencyMs               *float64          `json:"reference_latency_ms,omitempty"`
+	LastEgressUpdateAttempt          string            `json:"last_egress_update_attempt,omitempty"`
+	IPQuality                        *ipquality.Report `json:"ip_quality,omitempty"`
+	Tags                             []NodeTag         `json:"tags"`
 }
 
 // IsHealthyAndEnabled follows the node-summary health rule used by API/UI
@@ -708,6 +710,11 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 		ns.Region = entry.GetRegion(nil)
 		if s.GeoIP != nil {
 			ns.Region = entry.GetRegion(s.GeoIP.Lookup)
+		}
+		if s.IPQuality != nil {
+			if report, ok := s.IPQuality.Get(ns.EgressIP); ok {
+				ns.IPQuality = report
+			}
 		}
 	}
 

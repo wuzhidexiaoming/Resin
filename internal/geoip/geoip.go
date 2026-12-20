@@ -55,21 +55,26 @@ type mmdbCountryRecord struct {
 }
 
 func (m *mmdbReader) Lookup(ip netip.Addr) string {
+	country, registered := m.LookupCountries(ip)
+	if country != "" {
+		return country
+	}
+	return registered
+}
+
+// LookupCountries returns the lowercase ISO country code and registered country
+// code from the MMDB record, if available.
+func (m *mmdbReader) LookupCountries(ip netip.Addr) (country, registeredCountry string) {
 	if m == nil || m.reader == nil || !ip.IsValid() {
-		return ""
+		return "", ""
 	}
 	ip = ip.Unmap()
 	var record mmdbCountryRecord
 	if err := m.reader.Lookup(net.IP(ip.AsSlice()), &record); err != nil {
-		return ""
+		return "", ""
 	}
-	if record.Country.ISOCode != "" {
-		return strings.ToLower(record.Country.ISOCode)
-	}
-	if record.RegisteredCountry.ISOCode != "" {
-		return strings.ToLower(record.RegisteredCountry.ISOCode)
-	}
-	return ""
+	return strings.ToLower(strings.TrimSpace(record.Country.ISOCode)),
+		strings.ToLower(strings.TrimSpace(record.RegisteredCountry.ISOCode))
 }
 
 func (m *mmdbReader) Close() error {
@@ -261,6 +266,22 @@ func (s *Service) Lookup(ip netip.Addr) string {
 		return ""
 	}
 	return s.reader.Lookup(ip)
+}
+
+// LookupCountries returns both actual country and registered country ISO codes
+// when supported by the loaded GeoIP reader.
+func (s *Service) LookupCountries(ip netip.Addr) (country, registeredCountry string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.reader == nil {
+		return "", ""
+	}
+	if pairReader, ok := s.reader.(interface {
+		LookupCountries(netip.Addr) (string, string)
+	}); ok {
+		return pairReader.LookupCountries(ip)
+	}
+	return s.reader.Lookup(ip), ""
 }
 
 // releaseAsset represents a GitHub release asset.

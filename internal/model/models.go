@@ -127,3 +127,10 @@ type SubscriptionNodeKey struct {
 	SubscriptionID string
 	NodeHash       string
 }
+
+// IPQualityRecord holds a persisted egress IP quality report in cache.db.
+type IPQualityRecord struct {
+	EgressIP   string          `json:"egress_ip"`
+	ReportJSON json.RawMessage `json:"report_json"`
+	ProbedAtNs int64           `json:"probed_at_ns"`
+}

@@ -1,6 +1,8 @@
 import { apiRequest } from "../../lib/api-client";
 import type {
   EgressProbeResult,
+  IPQualityProbeResult,
+  IPQualityReport,
   LatencyProbeResult,
   NodeListQuery,
   NodeSummary,
@@ -9,7 +11,7 @@ import type {
 
 const basePath = "/api/v1/nodes";
 
-type ApiNodeSummary = Omit<NodeSummary, "tags"> & {
+type ApiNodeSummary = Omit<NodeSummary, "tags" | "ip_quality"> & {
   tags?: NodeSummary["tags"] | null;
   enabled?: boolean | null;
   display_tag?: string | null;
@@ -22,10 +24,25 @@ type ApiNodeSummary = Omit<NodeSummary, "tags"> & {
   last_latency_probe_attempt?: string | null;
   last_authority_latency_probe_attempt?: string | null;
   last_egress_update_attempt?: string | null;
+  ip_quality?: IPQualityReport | null;
 };
 
+function normalizeIPQuality(raw?: IPQualityReport | null): IPQualityReport | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  return {
+    ...raw,
+    risk_level: raw.risk_level || "unknown",
+    ip_type: raw.ip_type || "unknown",
+    native_type: raw.native_type || "unknown",
+    sources: Array.isArray(raw.sources) ? raw.sources : [],
+    probed_at: raw.probed_at || "",
+  };
+}
+
 function normalizeNode(raw: ApiNodeSummary): NodeSummary {
-  const { reference_latency_ms, ...rest } = raw;
+  const { reference_latency_ms, ip_quality, ...rest } = raw;
   const normalized: NodeSummary = {
     ...rest,
     enabled: raw.enabled !== false,
@@ -47,6 +64,11 @@ function normalizeNode(raw: ApiNodeSummary): NodeSummary {
   // Backend uses `omitempty`; field missing means "no reference latency".
   if (typeof reference_latency_ms === "number") {
     normalized.reference_latency_ms = reference_latency_ms;
+  }
+
+  const normalizedQuality = normalizeIPQuality(ip_quality);
+  if (normalizedQuality) {
+    normalized.ip_quality = normalizedQuality;
   }
 
   return normalized;
@@ -77,6 +99,9 @@ export async function listNodes(filters: NodeListQuery): Promise<PageResponse<No
   appendIfNotEmpty("region", filters.region?.toLowerCase());
   appendIfNotEmpty("egress_ip", filters.egress_ip);
   appendIfNotEmpty("probed_since", filters.probed_since);
+  appendIfNotEmpty("ip_risk_level", filters.ip_risk_level);
+  appendIfNotEmpty("ip_type", filters.ip_type);
+  appendIfNotEmpty("ip_native_type", filters.ip_native_type);
 
   if (filters.circuit_open !== undefined) {
     query.set("circuit_open", String(filters.circuit_open));
@@ -86,6 +111,9 @@ export async function listNodes(filters: NodeListQuery): Promise<PageResponse<No
   }
   if (filters.enabled !== undefined) {
     query.set("enabled", String(filters.enabled));
+  }
+  if (filters.ip_quality_probed !== undefined) {
+    query.set("ip_quality_probed", String(filters.ip_quality_probed));
   }
 
   const data = await apiRequest<PageResponse<ApiNodeSummary>>(`${basePath}?${query.toString()}`);
@@ -110,4 +138,19 @@ export async function probeLatency(hash: string): Promise<LatencyProbeResult> {
   return apiRequest<LatencyProbeResult>(`${basePath}/${hash}/actions/probe-latency`, {
     method: "POST",
   });
+}
+
+export async function probeIPQuality(
+  hash: string,
+  options?: { force?: boolean; signal?: AbortSignal }
+): Promise<IPQualityProbeResult> {
+  const data = await apiRequest<IPQualityProbeResult>(`${basePath}/${hash}/actions/probe-ip-quality`, {
+    method: "POST",
+    body: { force: Boolean(options?.force) },
+    signal: options?.signal,
+  });
+  return {
+    ...data,
+    report: normalizeIPQuality(data.report) ?? data.report,
+  };
 }

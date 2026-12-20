@@ -9,6 +9,7 @@ type DataTableProps<T> = {
     onRowClick?: (row: T) => void;
     selectedRowId?: string;
     getRowId?: (row: T) => string;
+    getHeaderAriaSort?: (columnId: string) => "ascending" | "descending" | undefined;
     className?: string;
     wrapClassName?: string;
     ariaLabel?: string;
@@ -21,6 +22,7 @@ export function DataTable<T>({
     onRowClick,
     selectedRowId,
     getRowId,
+    getHeaderAriaSort,
     className,
     wrapClassName,
     ariaLabel,
@@ -48,7 +50,7 @@ export function DataTable<T>({
                     {table.getHeaderGroups().map((headerGroup) => (
                         <tr key={headerGroup.id}>
                             {headerGroup.headers.map((header) => (
-                                <th key={header.id}>
+                                <th key={header.id} scope="col" aria-sort={getHeaderAriaSort?.(header.column.id)}>
                                     {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                                 </th>
                             ))}

@@ -4,6 +4,64 @@ export type NodeTag = {
   tag: string;
 };
 
+export type IPQualityRiskLevel = "unknown" | "very_low" | "low" | "medium" | "high" | "very_high";
+export type IPQualityIPType = "unknown" | "residential" | "datacenter" | "mobile" | "business";
+export type IPQualityNativeType = "unknown" | "native" | "broadcast";
+
+export type IPQualityRiskFlags = {
+  proxy?: boolean;
+  vpn?: boolean;
+  tor?: boolean;
+  datacenter?: boolean;
+  abuser?: boolean;
+  mobile?: boolean;
+  crawler?: boolean;
+};
+
+export type IPQualitySourceReport = {
+  source: string;
+  label: string;
+  ok: boolean;
+  error?: string;
+  latency_ms?: number;
+  observed_ip?: string;
+  risk_score?: number;
+  risk_score_detail?: string;
+  ip_type?: IPQualityIPType;
+  native_type?: IPQualityNativeType;
+  country_code?: string;
+  registered_country?: string;
+  city?: string;
+  asn?: number;
+  isp?: string;
+  org?: string;
+  flags?: IPQualityRiskFlags;
+};
+
+export type IPQualityReport = {
+  egress_ip: string;
+  risk_score?: number;
+  risk_score_estimated?: boolean;
+  risk_level: IPQualityRiskLevel;
+  ip_type: IPQualityIPType;
+  native_type: IPQualityNativeType;
+  country_code?: string;
+  registered_country?: string;
+  city?: string;
+  asn?: number;
+  isp?: string;
+  org?: string;
+  flags?: IPQualityRiskFlags;
+  sources: IPQualitySourceReport[];
+  probed_at: string;
+};
+
+export type IPQualityProbeResult = {
+  node_hash: string;
+  cached: boolean;
+  report: IPQualityReport;
+};
+
 export type NodeSummary = {
   node_hash: string;
   created_at: string;
@@ -23,6 +81,7 @@ export type NodeSummary = {
   last_latency_probe_attempt?: string;
   last_authority_latency_probe_attempt?: string;
   last_egress_update_attempt?: string;
+  ip_quality?: IPQualityReport;
   tags: NodeTag[];
 };
 
@@ -35,7 +94,7 @@ export type PageResponse<T> = {
   unique_healthy_egress_ips: number;
 };
 
-export type NodeSortBy = "tag" | "created_at" | "failure_count" | "region";
+export type NodeSortBy = "tag" | "created_at" | "failure_count" | "region" | "ip_risk_score";
 export type SortOrder = "asc" | "desc";
 
 export type NodeListFilters = {
@@ -48,6 +107,10 @@ export type NodeListFilters = {
   enabled?: boolean;
   circuit_open?: boolean;
   has_outbound?: boolean;
+  ip_risk_level?: IPQualityRiskLevel;
+  ip_type?: IPQualityIPType;
+  ip_native_type?: IPQualityNativeType;
+  ip_quality_probed?: boolean;
 };
 
 export type NodeListQuery = NodeListFilters & {

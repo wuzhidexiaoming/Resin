@@ -17,6 +17,7 @@ import (
 	"github.com/Resinat/Resin/internal/buildinfo"
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/geoip"
+	"github.com/Resinat/Resin/internal/ipquality"
 	"github.com/Resinat/Resin/internal/metrics"
 	"github.com/Resinat/Resin/internal/netutil"
 	"github.com/Resinat/Resin/internal/node"
@@ -33,6 +34,7 @@ type resinApp struct {
 	runtimeCfg      *atomic.Pointer[config.RuntimeConfig]
 	accountMatcher  *proxy.AccountMatcherRuntime
 	geoSvc          *geoip.Service
+	ipQualitySvc    *ipquality.Service
 	topoRuntime     *topologyRuntime
 	flushWorker     *state.CacheFlushWorker
 	metricsDB       *metrics.MetricsRepo
@@ -149,6 +151,18 @@ func (a *resinApp) initTopologyRuntime(engine *state.StateEngine) (*netutil.Retr
 		return nil, fmt.Errorf("topology runtime: %w", err)
 	}
 	a.topoRuntime = topoRuntime
+
+	sourceTimeout := ipquality.DefaultSourceTimeout
+	if a.envCfg != nil && a.envCfg.ProbeTimeout > sourceTimeout {
+		sourceTimeout = a.envCfg.ProbeTimeout
+	}
+	a.ipQualitySvc = ipquality.NewService(ipquality.Config{
+		Pool:            a.topoRuntime.pool,
+		Store:           engine,
+		OnConnLifecycle: a.onProbeConnectionLifecycle,
+		GeoLookup:       a.geoSvc.LookupCountries,
+		SourceTimeout:   sourceTimeout,
+	})
 
 	// Phase 4: OutboundManager and Router (now that pool exists).
 	log.Println("OutboundManager initialized with lifecycle callbacks")
@@ -269,6 +283,12 @@ func (a *resinApp) bootstrapFromPersistence(engine *state.StateEngine) error {
 		log.Printf("Restored %d leases from cache.db", len(leases))
 	}
 
+	if a.ipQualitySvc != nil {
+		if err := a.ipQualitySvc.LoadFromStore(); err != nil {
+			log.Printf("Warning: load ip quality cache: %v", err)
+		}
+	}
+
 	flushReaders := newFlushReaders(a.topoRuntime.pool, a.topoRuntime.subManager, a.topoRuntime.router)
 	a.flushWorker = state.NewCacheFlushWorker(
 		engine,
@@ -381,6 +401,7 @@ func (a *resinApp) buildNetworkServers(engine *state.StateEngine) error {
 		Router:         a.topoRuntime.router,
 		ProbeMgr:       a.topoRuntime.probeMgr,
 		GeoIP:          a.geoSvc,
+		IPQuality:      a.ipQualitySvc,
 		MatcherRuntime: a.accountMatcher,
 	}
 

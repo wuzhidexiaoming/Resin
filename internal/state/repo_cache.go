@@ -290,6 +290,41 @@ func (r *CacheRepo) LoadAllSubscriptionNodes() ([]model.SubscriptionNode, error)
 	return result, rows.Err()
 }
 
+// --- ip_quality_cache ---
+
+// UpsertIPQuality inserts or updates a cached egress IP quality record immediately.
+func (r *CacheRepo) UpsertIPQuality(record model.IPQualityRecord) error {
+	_, err := r.db.Exec(upsertIPQualitySQL, record.EgressIP, string(record.ReportJSON), record.ProbedAtNs)
+	return err
+}
+
+// LoadAllIPQuality reads all persisted egress IP quality records.
+func (r *CacheRepo) LoadAllIPQuality() ([]model.IPQualityRecord, error) {
+	rows, err := r.db.Query("SELECT egress_ip, report_json, probed_at_ns FROM ip_quality_cache")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []model.IPQualityRecord
+	for rows.Next() {
+		var rec model.IPQualityRecord
+		var reportJSON string
+		if err := rows.Scan(&rec.EgressIP, &reportJSON, &rec.ProbedAtNs); err != nil {
+			return nil, err
+		}
+		rec.ReportJSON = json.RawMessage(reportJSON)
+		result = append(result, rec)
+	}
+	return result, rows.Err()
+}
+
+// DeleteIPQualityOlderThan removes cached IP quality records older than cutoffNs.
+func (r *CacheRepo) DeleteIPQualityOlderThan(cutoffNs int64) error {
+	_, err := r.db.Exec("DELETE FROM ip_quality_cache WHERE probed_at_ns < ?", cutoffNs)
+	return err
+}
+
 // --- internal helpers ---
 
 // bulkExecTx runs a prepared statement within an existing transaction for n rows.
@@ -497,4 +532,10 @@ const (
 	deleteNodeLatencySQL       = "DELETE FROM node_latency WHERE node_hash = ? AND domain = ?"
 	deleteLeasesSQL            = "DELETE FROM leases WHERE platform_id = ? AND account = ?"
 	deleteSubscriptionNodesSQL = "DELETE FROM subscription_nodes WHERE subscription_id = ? AND node_hash = ?"
+
+	upsertIPQualitySQL = `INSERT INTO ip_quality_cache (egress_ip, report_json, probed_at_ns)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(egress_ip) DO UPDATE SET
+			report_json  = excluded.report_json,
+			probed_at_ns = excluded.probed_at_ns`
 )

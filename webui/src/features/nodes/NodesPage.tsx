@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { AlertTriangle, ArrowRight, Check, Copy, Eraser, Globe, Plus, RefreshCw, Sparkles, Square, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, Copy, Eraser, Globe, Plus, RefreshCw, ShieldCheck, Sparkles, Square, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
@@ -41,14 +41,36 @@ import type { Platform } from "../platforms/types";
 import { listSubscriptions } from "../subscriptions/api";
 import type { Subscription } from "../subscriptions/types";
 import { getEnvConfig } from "../systemConfig/api";
-import { getNode, listNodes, probeEgress, probeLatency } from "./api";
-import type { NodeSummary } from "./types";
+import { getNode, listNodes, probeEgress, probeIPQuality, probeLatency } from "./api";
+import {
+  IP_QUALITY_BATCH_CONCURRENCY,
+  collectRiskFlagDisplays,
+  formatRiskScore,
+  ipTypeBadgeVariant,
+  ipTypeLabel,
+  nativeTypeBadgeVariant,
+  nativeTypeLabel,
+  riskBadgeVariant,
+  riskLevelLabel,
+} from "./ipQuality";
+import type {
+  IPQualityIPType,
+  IPQualityNativeType,
+  IPQualityRiskLevel,
+  NodeListFilters,
+  NodeSortBy,
+  NodeSummary,
+  PageResponse,
+  SortOrder,
+} from "./types";
 import { getAllRegions, getRegionName } from "./regions";
-import type { NodeListFilters, NodeSortBy, SortOrder } from "./types";
 
 type NodeStatusFilter = "all" | "healthy" | "circuit_open" | "error" | "disabled";
 type NodeDisplayStatus = "healthy" | "circuit_open" | "pending_test" | "error" | "disabled";
-type ProbeAction = "egress" | "latency";
+type ProbeAction = "egress" | "latency" | "ip_quality";
+type IPRiskFilter = "" | "unprobed" | IPQualityRiskLevel;
+type IPTypeFilter = "" | IPQualityIPType;
+type IPNativeFilter = "" | IPQualityNativeType;
 
 type NodeFilterDraft = {
   platform_id: string;
@@ -57,6 +79,9 @@ type NodeFilterDraft = {
   region: string;
   egress_ip: string;
   status: NodeStatusFilter;
+  ip_risk: IPRiskFilter;
+  ip_type: IPTypeFilter;
+  ip_native_type: IPNativeFilter;
 };
 
 const defaultFilterDraft: NodeFilterDraft = {
@@ -66,6 +91,9 @@ const defaultFilterDraft: NodeFilterDraft = {
   region: "",
   egress_ip: "",
   status: "all",
+  ip_risk: "",
+  ip_type: "",
+  ip_native_type: "",
 };
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100, 200, 500, 1000, 2000, 5000] as const;
@@ -132,6 +160,34 @@ function trimQueryValue(params: URLSearchParams, key: string): string {
   return params.get(key)?.trim() ?? "";
 }
 
+function parseIPRiskParam(params: URLSearchParams): IPRiskFilter {
+  const probed = parseBoolParam(params.get("ip_quality_probed"));
+  if (probed === false) {
+    return "unprobed";
+  }
+  const raw = trimQueryValue(params, "ip_risk_level").toLowerCase();
+  if (raw === "very_low" || raw === "low" || raw === "medium" || raw === "high" || raw === "very_high" || raw === "unknown") {
+    return raw;
+  }
+  return "";
+}
+
+function parseIPTypeParam(value: string | null): IPTypeFilter {
+  const raw = value?.trim().toLowerCase() ?? "";
+  if (raw === "residential" || raw === "datacenter" || raw === "mobile" || raw === "business" || raw === "unknown") {
+    return raw;
+  }
+  return "";
+}
+
+function parseIPNativeParam(value: string | null): IPNativeFilter {
+  const raw = value?.trim().toLowerCase() ?? "";
+  if (raw === "native" || raw === "broadcast" || raw === "unknown") {
+    return raw;
+  }
+  return "";
+}
+
 function draftFromQuery(search: string): NodeFilterDraft {
   const params = new URLSearchParams(search);
   const tagKeyword = trimQueryValue(params, "tag_keyword") || trimQueryValue(params, "tag");
@@ -143,6 +199,9 @@ function draftFromQuery(search: string): NodeFilterDraft {
     region: trimQueryValue(params, "region").toUpperCase(),
     egress_ip: trimQueryValue(params, "egress_ip"),
     status: statusFromQuery(params),
+    ip_risk: parseIPRiskParam(params),
+    ip_type: parseIPTypeParam(params.get("ip_type")),
+    ip_native_type: parseIPNativeParam(params.get("ip_native_type")),
   };
 }
 
@@ -185,6 +244,10 @@ function draftToActiveFilters(draft: NodeFilterDraft): NodeListFilters {
     enabled,
     circuit_open,
     has_outbound,
+    ip_quality_probed: draft.ip_risk === "unprobed" ? false : undefined,
+    ip_risk_level: draft.ip_risk && draft.ip_risk !== "unprobed" ? draft.ip_risk : undefined,
+    ip_type: draft.ip_type || undefined,
+    ip_native_type: draft.ip_native_type || undefined,
   };
 }
 
@@ -273,9 +336,9 @@ function regionToFlag(region: string | undefined): string {
 type NodesTableMeta = {
   t: ReturnType<typeof useI18n>["t"];
   headerCheckboxRef: RefObject<HTMLInputElement | null>;
-  allCreatableSelected: boolean;
+  allSelectableSelected: boolean;
   hasBatchProgress: boolean;
-  creatableCount: number;
+  selectableCount: number;
   sortBy: NodeSortBy;
   sortOrder: SortOrder;
   singleNodeIndex: ReturnType<typeof buildSingleNodeIndex>;
@@ -293,6 +356,7 @@ type NodesTableMeta = {
   setPlatformTokenVisible: (platformId: string, visible: boolean) => void;
   runProbeEgress: (hash: string) => Promise<void>;
   runProbeLatency: (hash: string) => Promise<void>;
+  runProbeIPQuality: (hash: string, force?: boolean) => Promise<void>;
 };
 
 const nodeColumnHelper = createColumnHelper<NodeSummary>();
@@ -308,10 +372,10 @@ const NODE_COLUMNS = [
             ref={meta.headerCheckboxRef}
             type="checkbox"
             className="single-node-checkbox"
-            checked={meta.allCreatableSelected}
-            disabled={meta.hasBatchProgress || meta.creatableCount === 0}
-            aria-label={meta.t("全选当前页可创建节点")}
-            title={meta.t("全选当前页可创建节点")}
+            checked={meta.allSelectableSelected}
+            disabled={meta.hasBatchProgress || meta.selectableCount === 0}
+            aria-label={meta.t("全选当前页节点")}
+            title={meta.t("全选当前页节点")}
             onChange={(event) => meta.toggleSelectAllOnPage(event.target.checked)}
           />
         </div>
@@ -320,24 +384,16 @@ const NODE_COLUMNS = [
     cell: (info) => {
       const meta = info.table.options.meta as NodesTableMeta;
       const node = info.row.original;
-      const alreadyBound = meta.singleNodeIndex.byNodeHash.has(node.node_hash);
-      const hasTags = collectCandidateTags(node).length > 0;
-      const disabled = meta.hasBatchProgress || alreadyBound || !hasTags;
+      const disabled = meta.hasBatchProgress;
       return (
         <div className="nodes-select-cell" onClick={(event) => event.stopPropagation()}>
           <input
             type="checkbox"
             className="single-node-checkbox"
-            checked={!disabled && meta.selectedHashes.has(node.node_hash)}
+            checked={meta.selectedHashes.has(node.node_hash)}
             disabled={disabled}
             aria-label={meta.t("选择节点 {{name}}", { name: firstTag(node) })}
-            title={
-              alreadyBound
-                ? meta.t("该节点已有专属平台")
-                : !hasTags
-                  ? meta.t("节点缺少可用标签")
-                  : meta.t("选择节点 {{name}}", { name: firstTag(node) })
-            }
+            title={meta.t("选择节点 {{name}}", { name: firstTag(node) })}
             onChange={(event) => meta.toggleSelectNode(node.node_hash, event.target.checked)}
           />
         </div>
@@ -349,9 +405,9 @@ const NODE_COLUMNS = [
     header: (info) => {
       const meta = info.table.options.meta as NodesTableMeta;
       return (
-        <button type="button" className="table-sort-btn" onClick={() => meta.changeSort("tag")}>
+        <button type="button" className="table-sort-btn" aria-description={meta.t("可排序")} onClick={() => meta.changeSort("tag")}>
           {meta.t("节点名")}
-          <span>{sortIndicator(meta.sortBy === "tag", meta.sortOrder)}</span>
+          <span aria-hidden="true">{sortIndicator(meta.sortBy === "tag", meta.sortOrder)}</span>
         </button>
       );
     },
@@ -376,9 +432,9 @@ const NODE_COLUMNS = [
     header: (info) => {
       const meta = info.table.options.meta as NodesTableMeta;
       return (
-        <button type="button" className="table-sort-btn" onClick={() => meta.changeSort("region")}>
+        <button type="button" className="table-sort-btn" aria-description={meta.t("可排序")} onClick={() => meta.changeSort("region")}>
           {meta.t("区域")}
-          <span>{sortIndicator(meta.sortBy === "region", meta.sortOrder)}</span>
+          <span aria-hidden="true">{sortIndicator(meta.sortBy === "region", meta.sortOrder)}</span>
         </button>
       );
     },
@@ -398,6 +454,60 @@ const NODE_COLUMNS = [
       return (
         <div style={{ maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={val}>
           {val}
+        </div>
+      );
+    },
+  }),
+  nodeColumnHelper.display({
+    id: "ip_risk_score",
+    header: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      return (
+        <button
+          type="button"
+          className="table-sort-btn"
+          aria-description={meta.t("可排序")}
+          onClick={() => meta.changeSort("ip_risk_score")}
+        >
+          {meta.t("IP 质量")}
+          <span aria-hidden="true">{sortIndicator(meta.sortBy === "ip_risk_score", meta.sortOrder)}</span>
+        </button>
+      );
+    },
+    cell: (info) => {
+      const meta = info.table.options.meta as NodesTableMeta;
+      const node = info.row.original;
+      if (meta.isProbePending(node.node_hash, "ip_quality")) {
+        return <Badge variant="info">{meta.t("检测中...")}</Badge>;
+      }
+      const quality = node.ip_quality;
+      if (!quality) {
+        return <span className="nodes-empty-cell">-</span>;
+      }
+      const scoreText = formatRiskScore(quality);
+      const tooltipParts = [
+        `${riskLevelLabel(quality.risk_level, meta.t)}${quality.risk_score_estimated ? ` (${meta.t("估算")})` : ""}`,
+        quality.asn ? `AS${quality.asn}` : "",
+        quality.isp || quality.org || "",
+        quality.probed_at ? formatDateTime(quality.probed_at) : "",
+      ].filter(Boolean);
+      return (
+        <div className="ip-quality-cell" title={tooltipParts.join(" · ")}>
+          <Badge variant={riskBadgeVariant(quality.risk_level)} className="ip-quality-score-badge">
+            {scoreText === "-" ? riskLevelLabel(quality.risk_level, meta.t) : `${scoreText} ${meta.t("分")}`}
+          </Badge>
+          <div className="ip-quality-subbadges">
+            {quality.ip_type && quality.ip_type !== "unknown" ? (
+              <Badge variant={ipTypeBadgeVariant(quality.ip_type)} className="ip-quality-pill">
+                {ipTypeLabel(quality.ip_type, meta.t)}
+              </Badge>
+            ) : null}
+            {quality.native_type && quality.native_type !== "unknown" ? (
+              <Badge variant={nativeTypeBadgeVariant(quality.native_type)} className="ip-quality-pill">
+                {nativeTypeLabel(quality.native_type, meta.t)}
+              </Badge>
+            ) : null}
+          </div>
         </div>
       );
     },
@@ -563,7 +673,18 @@ const NODE_COLUMNS = [
           <Button
             size="sm"
             variant="ghost"
+            title={node.ip_quality ? meta.t("重新检测 IP 质量") : meta.t("触发 IP 质量探测")}
+            aria-label={node.ip_quality ? meta.t("重新检测 IP 质量") : meta.t("触发 IP 质量探测")}
+            onClick={() => void meta.runProbeIPQuality(node.node_hash, Boolean(node.ip_quality))}
+            disabled={meta.isProbePending(node.node_hash, "ip_quality") || !node.has_outbound}
+          >
+            <ShieldCheck size={14} />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
             title={meta.t("触发出口探测")}
+            aria-label={meta.t("触发出口探测")}
             onClick={() => void meta.runProbeEgress(node.node_hash)}
             disabled={meta.isProbePending(node.node_hash, "egress")}
           >
@@ -573,6 +694,7 @@ const NODE_COLUMNS = [
             size="sm"
             variant="ghost"
             title={meta.t("触发延迟探测")}
+            aria-label={meta.t("触发延迟探测")}
             onClick={() => void meta.runProbeLatency(node.node_hash)}
             disabled={meta.isProbePending(node.node_hash, "latency")}
           >
@@ -599,17 +721,25 @@ export function NodesPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingEgressHashes, setPendingEgressHashes] = useState<Set<string>>(() => new Set());
   const [pendingLatencyHashes, setPendingLatencyHashes] = useState<Set<string>>(() => new Set());
+  const [pendingQualityHashes, setPendingQualityHashes] = useState<Set<string>>(() => new Set());
   const [selectedHashes, setSelectedHashes] = useState<Set<string>>(() => new Set());
   const [useRegionPrefix, setUseRegionPrefix] = useState<boolean>(() => readStoredRegionPrefix());
+  const [forceQualityRetest, setForceQualityRetest] = useState(false);
   const [copyFormat, setCopyFormat] = useState<ProxyCopyFormat>(() => readStoredCopyFormat());
   const [creatingHashes, setCreatingHashes] = useState<Set<string>>(() => new Set());
   const [rowCreateErrors, setRowCreateErrors] = useState<Record<string, string>>({});
   const [copiedPlatformId, setCopiedPlatformId] = useState<string | null>(null);
   const [revealedPlatformIds, setRevealedPlatformIds] = useState<Set<string>>(() => new Set());
-  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; stopping: boolean } | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    kind: "create_platform" | "probe_ip_quality";
+    done: number;
+    total: number;
+    stopping: boolean;
+  } | null>(null);
   const { toasts, showToast, dismissToast } = useToast();
   const pendingEgressHashesRef = useRef<Set<string>>(new Set());
   const pendingLatencyHashesRef = useRef<Set<string>>(new Set());
+  const pendingQualityHashesRef = useRef<Set<string>>(new Set());
   const creatingHashesRef = useRef<Set<string>>(new Set());
   const batchStopRef = useRef(false);
   const batchAbortRef = useRef<AbortController | null>(null);
@@ -755,21 +885,31 @@ export function NodesPage() {
     [nodes, singleNodeIndex]
   );
 
+  const selectedNodesOnPage = useMemo(
+    () => nodes.filter((node) => selectedHashes.has(node.node_hash)),
+    [nodes, selectedHashes]
+  );
+
   const selectedCreatableNodes = useMemo(
     () => creatableNodesOnPage.filter((node) => selectedHashes.has(node.node_hash)),
     [creatableNodesOnPage, selectedHashes]
   );
 
-  const allCreatableSelected =
-    creatableNodesOnPage.length > 0 && selectedCreatableNodes.length === creatableNodesOnPage.length;
-  const someCreatableSelected =
-    selectedCreatableNodes.length > 0 && selectedCreatableNodes.length < creatableNodesOnPage.length;
+  const selectedProbableNodes = useMemo(
+    () => selectedNodesOnPage.filter((node) => node.has_outbound),
+    [selectedNodesOnPage]
+  );
+
+  const allSelectableSelected =
+    nodes.length > 0 && selectedNodesOnPage.length === nodes.length;
+  const someSelectableSelected =
+    selectedNodesOnPage.length > 0 && selectedNodesOnPage.length < nodes.length;
 
   useEffect(() => {
     if (headerCheckboxRef.current) {
-      headerCheckboxRef.current.indeterminate = someCreatableSelected;
+      headerCheckboxRef.current.indeterminate = someSelectableSelected;
     }
-  }, [someCreatableSelected]);
+  }, [someSelectableSelected]);
 
   useEffect(() => {
     return () => {
@@ -888,7 +1028,7 @@ export function NodesPage() {
   const toggleSelectAllOnPage = (checked: boolean) => {
     setSelectedHashes((prev) => {
       const next = new Set(prev);
-      for (const node of creatableNodesOnPage) {
+      for (const node of nodes) {
         if (checked) {
           next.add(node.node_hash);
         } else {
@@ -981,7 +1121,7 @@ export function NodesPage() {
     const abortController = new AbortController();
     batchAbortRef.current = abortController;
     batchStopRef.current = false;
-    setBatchProgress({ done: 0, total: targets.length, stopping: false });
+    setBatchProgress({ kind: "create_platform", done: 0, total: targets.length, stopping: false });
 
     const usedNames = new Set(singleNodeIndex.usedNames);
     let completed = 0;
@@ -1065,13 +1205,134 @@ export function NodesPage() {
     }
   };
 
-  const handleStopBatchCreate = () => {
+  const handleStopBatch = () => {
     if (!batchProgress || batchStopRef.current) {
       return;
     }
     batchStopRef.current = true;
     batchAbortRef.current?.abort();
     setBatchProgress((prev) => (prev ? { ...prev, stopping: true } : null));
+  };
+
+  const applyIPQualityReportToCache = (nodeHash: string, report: NonNullable<NodeSummary["ip_quality"]>) => {
+    queryClient.setQueriesData<PageResponse<NodeSummary>>({ queryKey: ["nodes"] }, (prev) => {
+      if (!prev || !Array.isArray(prev.items)) {
+        return prev;
+      }
+      let changed = false;
+      const nextItems = prev.items.map((item) => {
+        const matchHash = item.node_hash === nodeHash;
+        const matchIP = Boolean(report.egress_ip) && item.egress_ip === report.egress_ip;
+        if (!matchHash && !matchIP) {
+          return item;
+        }
+        changed = true;
+        return {
+          ...item,
+          egress_ip: item.egress_ip || report.egress_ip,
+          region: item.region || report.country_code || "",
+          ip_quality: report,
+        };
+      });
+      return changed ? { ...prev, items: nextItems } : prev;
+    });
+    if (selectedHash === nodeHash) {
+      queryClient.setQueryData<NodeSummary>(["node", nodeHash], (prev) =>
+        prev
+          ? {
+              ...prev,
+              egress_ip: prev.egress_ip || report.egress_ip,
+              region: prev.region || report.country_code || "",
+              ip_quality: report,
+            }
+          : prev
+      );
+    }
+  };
+
+  const handleBatchProbeIPQuality = async () => {
+    if (batchProgress || selectedProbableNodes.length === 0) {
+      return;
+    }
+    const targets = [...selectedProbableNodes];
+    const abortController = new AbortController();
+    batchAbortRef.current = abortController;
+    batchStopRef.current = false;
+    setBatchProgress({ kind: "probe_ip_quality", done: 0, total: targets.length, stopping: false });
+
+    let completed = 0;
+    let succeeded = 0;
+    let cachedCount = 0;
+    let failed = 0;
+
+    await runConcurrentBatch(
+      targets,
+      IP_QUALITY_BATCH_CONCURRENCY,
+      async (node) => {
+        if (batchStopRef.current) {
+          return;
+        }
+        markProbePending(node.node_hash, "ip_quality");
+        try {
+          const result = await probeIPQuality(node.node_hash, {
+            force: forceQualityRetest,
+            signal: abortController.signal,
+          });
+          applyIPQualityReportToCache(node.node_hash, result.report);
+          succeeded += 1;
+          if (result.cached) {
+            cachedCount += 1;
+          }
+          completed += 1;
+          setBatchProgress((prev) => (prev ? { ...prev, done: completed } : null));
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          failed += 1;
+          completed += 1;
+          setBatchProgress((prev) => (prev ? { ...prev, done: completed } : null));
+        } finally {
+          clearProbePending(node.node_hash, "ip_quality");
+        }
+      },
+      () => batchStopRef.current
+    );
+
+    const stopped = batchStopRef.current;
+    batchAbortRef.current = null;
+    batchStopRef.current = false;
+    setBatchProgress(null);
+
+    await refreshNodes();
+
+    if (stopped) {
+      showToast(
+        failed > 0 ? "error" : "success",
+        t("批量 IP 质量检测已停止：成功 {{succeeded}}（缓存 {{cached}}），失败 {{failed}}", {
+          succeeded,
+          cached: cachedCount,
+          failed,
+        })
+      );
+    } else if (failed > 0) {
+      showToast(
+        "error",
+        t("批量 IP 质量检测完成：成功 {{succeeded}}（缓存 {{cached}}），失败 {{failed}}", {
+          succeeded,
+          cached: cachedCount,
+          failed,
+        })
+      );
+    } else {
+      showToast(
+        "success",
+        t("批量 IP 质量检测完成：共 {{succeeded}} 个（缓存命中 {{cached}} 个）", {
+          succeeded,
+          cached: cachedCount,
+        })
+      );
+    }
   };
 
   const probeEgressMutation = useMutation({
@@ -1105,6 +1366,31 @@ export function NodesPage() {
     },
   });
 
+  const probeIPQualityMutation = useMutation({
+    mutationFn: async ({ hash, force }: { hash: string; force: boolean }) => probeIPQuality(hash, { force }),
+    onSuccess: async (result) => {
+      applyIPQualityReportToCache(result.node_hash, result.report);
+      await refreshNodes();
+      const scoreText = formatRiskScore(result.report);
+      const summary = {
+        score: scoreText,
+        level: riskLevelLabel(result.report.risk_level, t),
+        type: ipTypeLabel(result.report.ip_type, t),
+        native: nativeTypeLabel(result.report.native_type, t),
+      };
+      showToast(
+        "success",
+        result.cached
+          ? t("IP 质量检测（命中缓存）：{{score}} 分（{{level}}）· {{type}} · {{native}}", summary)
+          : t("IP 质量检测完成：{{score}} 分（{{level}}）· {{type}} · {{native}}", summary)
+      );
+    },
+    onError: async (error) => {
+      await refreshNodes();
+      showToast("error", formatApiErrorMessage(error, t));
+    },
+  });
+
   const markProbePending = (hash: string, action: ProbeAction): boolean => {
     if (action === "egress") {
       if (pendingEgressHashesRef.current.has(hash)) {
@@ -1114,6 +1400,17 @@ export function NodesPage() {
       next.add(hash);
       pendingEgressHashesRef.current = next;
       setPendingEgressHashes(next);
+      return true;
+    }
+
+    if (action === "ip_quality") {
+      if (pendingQualityHashesRef.current.has(hash)) {
+        return false;
+      }
+      const next = new Set(pendingQualityHashesRef.current);
+      next.add(hash);
+      pendingQualityHashesRef.current = next;
+      setPendingQualityHashes(next);
       return true;
     }
 
@@ -1139,6 +1436,17 @@ export function NodesPage() {
       return;
     }
 
+    if (action === "ip_quality") {
+      if (!pendingQualityHashesRef.current.has(hash)) {
+        return;
+      }
+      const next = new Set(pendingQualityHashesRef.current);
+      next.delete(hash);
+      pendingQualityHashesRef.current = next;
+      setPendingQualityHashes(next);
+      return;
+    }
+
     if (!pendingLatencyHashesRef.current.has(hash)) {
       return;
     }
@@ -1148,8 +1456,11 @@ export function NodesPage() {
     setPendingLatencyHashes(next);
   };
 
-  const isProbePending = (hash: string, action: ProbeAction): boolean =>
-    action === "egress" ? pendingEgressHashes.has(hash) : pendingLatencyHashes.has(hash);
+  const isProbePending = (hash: string, action: ProbeAction): boolean => {
+    if (action === "egress") return pendingEgressHashes.has(hash);
+    if (action === "ip_quality") return pendingQualityHashes.has(hash);
+    return pendingLatencyHashes.has(hash);
+  };
 
   const runProbeEgress = async (hash: string) => {
     if (!markProbePending(hash, "egress")) {
@@ -1174,6 +1485,19 @@ export function NodesPage() {
       // Mutation callbacks already surface the failure to the user.
     } finally {
       clearProbePending(hash, "latency");
+    }
+  };
+
+  const runProbeIPQuality = async (hash: string, force = false) => {
+    if (!markProbePending(hash, "ip_quality")) {
+      return;
+    }
+    try {
+      await probeIPQualityMutation.mutateAsync({ hash, force });
+    } catch {
+      // Mutation callbacks already surface the failure to the user.
+    } finally {
+      clearProbePending(hash, "ip_quality");
     }
   };
 
@@ -1235,9 +1559,9 @@ export function NodesPage() {
   const tableMeta: NodesTableMeta = {
     t,
     headerCheckboxRef,
-    allCreatableSelected,
+    allSelectableSelected,
     hasBatchProgress: Boolean(batchProgress),
-    creatableCount: creatableNodesOnPage.length,
+    selectableCount: nodes.length,
     sortBy,
     sortOrder,
     singleNodeIndex,
@@ -1255,6 +1579,14 @@ export function NodesPage() {
     setPlatformTokenVisible,
     runProbeEgress,
     runProbeLatency,
+    runProbeIPQuality,
+  };
+
+  const getHeaderAriaSort = (columnId: string): "ascending" | "descending" | undefined => {
+    if (columnId !== sortBy) {
+      return undefined;
+    }
+    return sortOrder === "asc" ? "ascending" : "descending";
   };
 
   return (
@@ -1369,6 +1701,60 @@ export function NodesPage() {
               </Select>
             </div>
 
+            <div className="nodes-filter-item">
+              <label htmlFor="node-ip-risk" className="inline-filter-label">
+                {t("IP 风险")}
+              </label>
+              <Select
+                id="node-ip-risk"
+                value={draftFilters.ip_risk}
+                onChange={(event) => handleFilterChange("ip_risk", event.target.value)}
+                className="inline-filter-control"
+              >
+                <option value="">{t("全部")}</option>
+                <option value="unprobed">{t("未检测")}</option>
+                <option value="very_low">{t("极低风险")}</option>
+                <option value="low">{t("低风险")}</option>
+                <option value="medium">{t("中风险")}</option>
+                <option value="high">{t("高风险")}</option>
+                <option value="very_high">{t("极高风险")}</option>
+              </Select>
+            </div>
+
+            <div className="nodes-filter-item">
+              <label htmlFor="node-ip-type" className="inline-filter-label">
+                {t("IP 类型")}
+              </label>
+              <Select
+                id="node-ip-type"
+                value={draftFilters.ip_type}
+                onChange={(event) => handleFilterChange("ip_type", event.target.value)}
+                className="inline-filter-control"
+              >
+                <option value="">{t("全部")}</option>
+                <option value="residential">{t("住宅")}</option>
+                <option value="datacenter">{t("机房")}</option>
+                <option value="mobile">{t("移动")}</option>
+                <option value="business">{t("商业")}</option>
+              </Select>
+            </div>
+
+            <div className="nodes-filter-item">
+              <label htmlFor="node-ip-native" className="inline-filter-label">
+                {t("原生属性")}
+              </label>
+              <Select
+                id="node-ip-native"
+                value={draftFilters.ip_native_type}
+                onChange={(event) => handleFilterChange("ip_native_type", event.target.value)}
+                className="inline-filter-control"
+              >
+                <option value="">{t("全部")}</option>
+                <option value="native">{t("原生")}</option>
+                <option value="broadcast">{t("广播")}</option>
+              </Select>
+            </div>
+
             <div className="inline-filter-actions">
               <Button size="sm" variant="secondary" onClick={refreshNodes} disabled={nodesQuery.isFetching} className="inline-filter-action-btn">
                 <RefreshCw size={16} className={nodesQuery.isFetching ? "spin" : undefined} />
@@ -1384,7 +1770,7 @@ export function NodesPage() {
       </Card>
 
       <Card className="nodes-table-card platform-cards-container subscriptions-table-card">
-        <div className="single-node-toolbar" role="toolbar" aria-label={t("单节点专属平台操作栏")}>
+        <div className="single-node-toolbar" role="toolbar" aria-label={t("节点批量操作栏")}>
           <div className="single-node-toolbar-group">
             <span className="single-node-selection-meta" role="status">
               {batchProgress
@@ -1393,15 +1779,30 @@ export function NodesPage() {
                       done: batchProgress.done,
                       total: batchProgress.total,
                     })
-                  : t("正在创建 {{done}} / {{total}}…", {
-                      done: batchProgress.done,
-                      total: batchProgress.total,
-                    })
-                : t("已选 {{selected}} / 当前页可建 {{creatable}} 个", {
-                    selected: selectedCreatableNodes.length,
-                    creatable: creatableNodesOnPage.length,
+                  : batchProgress.kind === "probe_ip_quality"
+                    ? t("正在检测 IP 质量 {{done}} / {{total}}…", {
+                        done: batchProgress.done,
+                        total: batchProgress.total,
+                      })
+                    : t("正在创建 {{done}} / {{total}}…", {
+                        done: batchProgress.done,
+                        total: batchProgress.total,
+                      })
+                : t("已选 {{selected}} / 当前页 {{total}} 个", {
+                    selected: selectedNodesOnPage.length,
+                    total: nodes.length,
                   })}
             </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={Boolean(batchProgress) || selectedProbableNodes.length === 0}
+              onClick={() => void handleBatchProbeIPQuality()}
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              {t("批量检测 IP 质量")}
+              {selectedProbableNodes.length > 0 ? ` (${selectedProbableNodes.length})` : ""}
+            </Button>
             <Button
               size="sm"
               variant="primary"
@@ -1412,7 +1813,7 @@ export function NodesPage() {
               {t("批量创建专属平台")}
               {selectedCreatableNodes.length > 0 ? ` (${selectedCreatableNodes.length})` : ""}
             </Button>
-            {selectedCreatableNodes.length > 0 && !batchProgress ? (
+            {selectedNodesOnPage.length > 0 && !batchProgress ? (
               <Button size="sm" variant="ghost" onClick={clearSelectedNodes}>
                 {t("清空选择")}
               </Button>
@@ -1422,7 +1823,7 @@ export function NodesPage() {
                 size="sm"
                 variant="danger"
                 disabled={batchProgress.stopping}
-                onClick={handleStopBatchCreate}
+                onClick={handleStopBatch}
               >
                 <Square size={12} aria-hidden="true" />
                 {t("停止")}
@@ -1431,6 +1832,19 @@ export function NodesPage() {
           </div>
 
           <div className="single-node-toolbar-group single-node-toolbar-prefs">
+            <label
+              className="single-node-pref-toggle"
+              htmlFor="ip-quality-force-retest"
+              title={t("开启后批量检测将跳过 24 小时缓存强制重新探测")}
+            >
+              <span>{t("强制重测")}</span>
+              <Switch
+                id="ip-quality-force-retest"
+                checked={forceQualityRetest}
+                disabled={Boolean(batchProgress)}
+                onChange={(event) => setForceQualityRetest(event.target.checked)}
+              />
+            </label>
             <label className="single-node-pref-toggle" htmlFor="single-node-region-prefix">
               <span>{t("名称加地区前缀")}</span>
               <Switch
@@ -1478,6 +1892,7 @@ export function NodesPage() {
             meta={tableMeta}
             onRowClick={(node) => openDrawer(node.node_hash)}
             getRowId={(node) => node.node_hash}
+            getHeaderAriaSort={getHeaderAriaSort}
           />
         ) : null}
 
@@ -1599,6 +2014,165 @@ export function NodesPage() {
               </section>
 
               <section className="platform-drawer-section">
+                <div className="platform-drawer-section-head ip-quality-drawer-head">
+                  <div>
+                    <h4>{t("IP 质量评估")}</h4>
+                    <p>
+                      {detailNode.ip_quality?.probed_at
+                        ? t("上次检测：{{time}}（{{relative}}）", {
+                            time: formatDateTime(detailNode.ip_quality.probed_at),
+                            relative: formatRelativeTime(detailNode.ip_quality.probed_at),
+                          })
+                        : t("通过多源公开情报接口评估出口 IP 风险与网络属性（按出口 IP 缓存 24 小时）。")}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void runProbeIPQuality(detailNode.node_hash, Boolean(detailNode.ip_quality))}
+                    disabled={isProbePending(detailNode.node_hash, "ip_quality") || !detailNode.has_outbound}
+                  >
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    {isProbePending(detailNode.node_hash, "ip_quality")
+                      ? t("检测中...")
+                      : detailNode.ip_quality
+                        ? t("重新检测")
+                        : t("立即检测")}
+                  </Button>
+                </div>
+
+                {detailNode.ip_quality ? (
+                  (() => {
+                    const q = detailNode.ip_quality;
+                    const flagDisplays = collectRiskFlagDisplays(q.flags, t);
+                    const locationParts = [
+                      q.country_code ? regionToFlag(q.country_code) : "",
+                      q.city || "",
+                    ].filter(Boolean);
+                    const asnOrg = [q.asn ? `AS${q.asn}` : "", q.isp || q.org || ""].filter(Boolean).join(" · ");
+                    return (
+                      <div className="ip-quality-drawer-body">
+                        <div className="stats-grid">
+                          <div>
+                            <span>{t("综合风险分")}</span>
+                            <div className="ip-quality-drawer-metric">
+                              <Badge variant={riskBadgeVariant(q.risk_level)}>
+                                {formatRiskScore(q) === "-"
+                                  ? riskLevelLabel(q.risk_level, t)
+                                  : `${formatRiskScore(q)} ${t("分")} · ${riskLevelLabel(q.risk_level, t)}`}
+                              </Badge>
+                              {q.risk_score_estimated ? (
+                                <small className="ip-quality-estimated-note">{t("启发式估算")}</small>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div>
+                            <span>{t("IP 类型")}</span>
+                            <div className="ip-quality-drawer-metric">
+                              <Badge variant={ipTypeBadgeVariant(q.ip_type)}>
+                                {ipTypeLabel(q.ip_type, t)}
+                              </Badge>
+                            </div>
+                          </div>
+                          <div>
+                            <span>{t("原生属性")}</span>
+                            <div className="ip-quality-drawer-metric">
+                              <Badge variant={nativeTypeBadgeVariant(q.native_type)}>
+                                {nativeTypeLabel(q.native_type, t)}
+                              </Badge>
+                              {q.registered_country && q.country_code && q.registered_country !== q.country_code ? (
+                                <small className="ip-quality-estimated-note">
+                                  {`${q.registered_country.toUpperCase()} → ${q.country_code.toUpperCase()}`}
+                                </small>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div>
+                            <span>{t("观测出口 IP")}</span>
+                            <p>{q.egress_ip || "-"}</p>
+                          </div>
+                          <div>
+                            <span>{t("ASN / 运营商")}</span>
+                            <p title={asnOrg || "-"}>{asnOrg || "-"}</p>
+                          </div>
+                          <div>
+                            <span>{t("地理归属")}</span>
+                            <p title={locationParts.join(" · ") || "-"}>{locationParts.join(" · ") || "-"}</p>
+                          </div>
+                        </div>
+
+                        <div className="ip-quality-subblock">
+                          <h5>{t("风险标记")}</h5>
+                          {flagDisplays.length > 0 ? (
+                            <div className="ip-quality-flags-list">
+                              {flagDisplays.map((flag) => (
+                                <Badge key={flag.key} variant={flag.variant}>
+                                  {flag.label}: {flag.value ? t("是") : t("否")}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="muted">{t("无风险标记信息")}</p>
+                          )}
+                        </div>
+
+                        <div className="ip-quality-subblock">
+                          <h5>{t("多源探测明细")}</h5>
+                          {q.sources.length > 0 ? (
+                            <div className="ip-quality-sources-list">
+                              {q.sources.map((src) => (
+                                <div key={src.source} className="ip-quality-source-card">
+                                  <div className="ip-quality-source-head">
+                                    <strong>{src.label || src.source}</strong>
+                                    <div className="ip-quality-source-meta">
+                                      {typeof src.latency_ms === "number" && src.latency_ms > 0 ? (
+                                        <span className="ip-quality-source-latency">{`${src.latency_ms} ms`}</span>
+                                      ) : null}
+                                      <Badge variant={src.ok ? "success" : "danger"}>
+                                        {src.ok ? t("成功") : t("失败")}
+                                      </Badge>
+                                    </div>
+                                  </div>
+                                  {src.ok ? (
+                                    <div className="ip-quality-source-details">
+                                      {typeof src.risk_score === "number" ? (
+                                        <span>
+                                          {t("风险分")}：{src.risk_score}
+                                          {src.risk_score_detail ? ` (${src.risk_score_detail})` : ""}
+                                        </span>
+                                      ) : null}
+                                      {src.ip_type && src.ip_type !== "unknown" ? (
+                                        <span>
+                                          {t("IP 类型")}：{ipTypeLabel(src.ip_type, t)}
+                                        </span>
+                                      ) : null}
+                                      {src.native_type && src.native_type !== "unknown" ? (
+                                        <span>
+                                          {t("原生属性")}：{nativeTypeLabel(src.native_type, t)}
+                                        </span>
+                                      ) : null}
+                                      {src.asn ? <span>{`AS${src.asn}`}</span> : null}
+                                      {src.isp || src.org ? <span>{src.isp || src.org}</span> : null}
+                                    </div>
+                                  ) : (
+                                    <p className="ip-quality-source-error">{src.error || t("探测失败")}</p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="muted">{t("无来源明细")}</p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <p className="muted">{t("尚未检测该节点的出口 IP 质量，点击右上角按钮立即探测。")}</p>
+                )}
+              </section>
+
+              <section className="platform-drawer-section">
                 <div className="platform-drawer-section-head">
                   <h4>{t("节点别名")}</h4>
                 </div>
@@ -1674,6 +2248,23 @@ export function NodesPage() {
                       </div>
                     );
                   })()}
+                  <div className="platform-op-item">
+                    <div className="platform-op-copy">
+                      <h5>{t("IP 质量探测")}</h5>
+                      <p className="platform-op-hint">{t("聚合多源公开接口检测出口 IP 风险分、住宅/机房及原生/广播属性。")}</p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void runProbeIPQuality(detailNode.node_hash, Boolean(detailNode.ip_quality))}
+                      disabled={isProbePending(detailNode.node_hash, "ip_quality") || !detailNode.has_outbound}
+                    >
+                      {isProbePending(detailNode.node_hash, "ip_quality")
+                        ? t("检测中...")
+                        : detailNode.ip_quality
+                          ? t("重新检测 IP 质量")
+                          : t("触发 IP 质量探测")}
+                    </Button>
+                  </div>
                   <div className="platform-op-item">
                     <div className="platform-op-copy">
                       <h5>{t("出口探测")}</h5>

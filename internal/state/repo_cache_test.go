@@ -347,3 +347,56 @@ func TestCacheRepo_FlushTx_RollbackOnFailure(t *testing.T) {
 		t.Fatalf("expected pre-existing node, got %s", loaded[0].Hash)
 	}
 }
+
+// --- ip_quality_cache ---
+
+func TestCacheRepo_IPQuality_UpsertLoadAndPrune(t *testing.T) {
+	repo := newTestCacheRepo(t)
+
+	rec1 := model.IPQualityRecord{
+		EgressIP:   "203.0.113.10",
+		ReportJSON: json.RawMessage(`{"egress_ip":"203.0.113.10","risk_score":12}`),
+		ProbedAtNs: 1000,
+	}
+	rec2 := model.IPQualityRecord{
+		EgressIP:   "203.0.113.11",
+		ReportJSON: json.RawMessage(`{"egress_ip":"203.0.113.11","risk_score":75}`),
+		ProbedAtNs: 2000,
+	}
+	if err := repo.UpsertIPQuality(rec1); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpsertIPQuality(rec2); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := repo.LoadAllIPQuality()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 2 {
+		t.Fatalf("expected 2 records, got %d", len(loaded))
+	}
+
+	// Idempotent update on conflict.
+	rec1.ReportJSON = json.RawMessage(`{"egress_ip":"203.0.113.10","risk_score":18}`)
+	rec1.ProbedAtNs = 3000
+	if err := repo.UpsertIPQuality(rec1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prune older than 2500 -> rec2 removed, rec1 kept.
+	if err := repo.DeleteIPQualityOlderThan(2500); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = repo.LoadAllIPQuality()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 1 || loaded[0].EgressIP != "203.0.113.10" || loaded[0].ProbedAtNs != 3000 {
+		t.Fatalf("unexpected remaining ip_quality records: %+v", loaded)
+	}
+	if string(loaded[0].ReportJSON) != `{"egress_ip":"203.0.113.10","risk_score":18}` {
+		t.Fatalf("unexpected updated report_json: %s", string(loaded[0].ReportJSON))
+	}
+}

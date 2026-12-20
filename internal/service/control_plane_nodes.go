@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/Resinat/Resin/internal/ipquality"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/probe"
 	"github.com/Resinat/Resin/internal/subscription"
@@ -15,15 +18,19 @@ import (
 
 // NodeFilters holds query filters for listing nodes.
 type NodeFilters struct {
-	PlatformID     *string
-	SubscriptionID *string
-	Enabled        *bool
-	Region         *string
-	CircuitOpen    *bool
-	HasOutbound    *bool
-	EgressIP       *string
-	ProbedSince    *time.Time
-	TagKeyword     *string
+	PlatformID      *string
+	SubscriptionID  *string
+	Enabled         *bool
+	Region          *string
+	CircuitOpen     *bool
+	HasOutbound     *bool
+	EgressIP        *string
+	ProbedSince     *time.Time
+	TagKeyword      *string
+	IPRiskLevel     *ipquality.RiskLevel
+	IPType          *ipquality.IPType
+	IPNativeType    *ipquality.NativeType
+	IPQualityProbed *bool
 }
 
 // ListNodes returns nodes from the pool with optional filters.
@@ -202,6 +209,40 @@ func (s *ControlPlaneService) nodeEntryMatchesFilters(
 			return false
 		}
 	}
+	// IP quality filters.
+	if filters.IPQualityProbed != nil ||
+		filters.IPRiskLevel != nil ||
+		filters.IPType != nil ||
+		filters.IPNativeType != nil {
+		var quality *ipquality.Report
+		if s.IPQuality != nil {
+			if egressIP := entry.GetEgressIP(); egressIP.IsValid() {
+				if rep, ok := s.IPQuality.Get(egressIP.String()); ok {
+					quality = rep
+				}
+			}
+		}
+		if filters.IPQualityProbed != nil {
+			if (quality != nil) != *filters.IPQualityProbed {
+				return false
+			}
+		}
+		if filters.IPRiskLevel != nil {
+			if quality == nil || quality.RiskLevel != *filters.IPRiskLevel {
+				return false
+			}
+		}
+		if filters.IPType != nil {
+			if quality == nil || quality.IPType != *filters.IPType {
+				return false
+			}
+		}
+		if filters.IPNativeType != nil {
+			if quality == nil || quality.NativeType != *filters.IPNativeType {
+				return false
+			}
+		}
+	}
 	return true
 }
 
@@ -252,6 +293,31 @@ func (s *ControlPlaneService) ProbeLatency(hashStr string) (*probe.LatencyProbeR
 	result, err := s.ProbeMgr.ProbeLatencySync(h)
 	if err != nil {
 		return nil, internal("latency probe failed", err)
+	}
+	return result, nil
+}
+
+// ProbeIPQuality triggers a synchronous multi-source egress IP quality probe.
+func (s *ControlPlaneService) ProbeIPQuality(ctx context.Context, hashStr string, force bool) (*ipquality.ProbeResult, error) {
+	h, err := node.ParseHex(hashStr)
+	if err != nil {
+		return nil, invalidArg("node_hash: invalid format")
+	}
+	if _, ok := s.Pool.GetEntry(h); !ok {
+		return nil, notFound("node not found")
+	}
+	if s.IPQuality == nil {
+		return nil, internal("ip quality service unavailable", nil)
+	}
+	result, err := s.IPQuality.ProbeNode(ctx, h, force)
+	if err != nil {
+		if errors.Is(err, ipquality.ErrNodeNotFound) {
+			return nil, notFound("node not found")
+		}
+		if errors.Is(err, ipquality.ErrOutboundNotReady) {
+			return nil, conflict("node outbound not ready")
+		}
+		return nil, internal("ip quality probe failed: "+err.Error(), err)
 	}
 	return result, nil
 }
