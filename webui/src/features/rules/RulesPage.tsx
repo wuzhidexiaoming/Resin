@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { AlertTriangle, Bug, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2, Wand2, X } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useMemo, useState } from "react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { DataTable } from "../../components/ui/DataTable";
 import { Input } from "../../components/ui/Input";
+import { Drawer, Modal } from "../../components/ui/OverlayDialog";
 import { Textarea } from "../../components/ui/Textarea";
 import { ToastContainer } from "../../components/ui/Toast";
 import { useToast } from "../../hooks/useToast";
@@ -211,30 +212,6 @@ export function RulesPage() {
     void createMutation.mutateAsync();
   };
 
-  useEffect(() => {
-    if (!drawerOpen && !resolveModalOpen && !createModalOpen) {
-      return;
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      if (createModalOpen) {
-        setCreateModalOpen(false);
-        return;
-      }
-      if (resolveModalOpen) {
-        setResolveModalOpen(false);
-        return;
-      }
-      setDrawerOpen(false);
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [createModalOpen, drawerOpen, resolveModalOpen]);
-
   const col = useMemo(() => createColumnHelper<Rule>(), []);
 
   const ruleColumns = useMemo(
@@ -354,20 +331,22 @@ export function RulesPage() {
         ) : null}
       </Card>
 
-      {drawerOpen ? (
-        <div className="drawer-overlay" role="dialog" aria-modal="true" aria-label={t("规则编辑抽屉")} onClick={() => setDrawerOpen(false)}>
-          <Card className="drawer-panel" onClick={(event) => event.stopPropagation()}>
-            <div className="drawer-header">
-              <div>
-                <h3>{selectedRule?.url_prefix || t("规则编辑")}</h3>
-                <p>{t("编辑当前规则")}</p>
-              </div>
-              <div className="drawer-header-actions">
-                <Button variant="ghost" size="sm" onClick={() => setDrawerOpen(false)}>
-                  <X size={16} />
-                </Button>
-              </div>
-            </div>
+      <Drawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        ariaLabel={t("规则编辑抽屉")}
+      >
+        <div className="drawer-header">
+          <div>
+            <h3 title={selectedRule?.url_prefix || t("规则编辑")}>{selectedRule?.url_prefix || t("规则编辑")}</h3>
+            <p>{t("编辑当前规则")}</p>
+          </div>
+          <div className="drawer-header-actions">
+            <Button variant="ghost" size="sm" aria-label={t("关闭")} onClick={() => setDrawerOpen(false)}>
+              <X size={16} />
+            </Button>
+          </div>
+        </div>
 
             <div className="platform-drawer-layout">
               <section className="platform-drawer-section">
@@ -437,24 +416,25 @@ export function RulesPage() {
                 </section>
               ) : null}
             </div>
-          </Card>
+      </Drawer>
+
+      <Modal
+        open={resolveModalOpen}
+        onClose={() => setResolveModalOpen(false)}
+        ariaLabel={t("规则测试")}
+        panelClassName="rules-resolve-modal-card"
+      >
+        <div className="modal-header">
+          <div>
+            <h3>{t("规则测试")}</h3>
+            <p>{t("输入地址查看命中规则和请求头。")}</p>
+          </div>
+          <Button variant="ghost" size="sm" aria-label={t("关闭")} onClick={() => setResolveModalOpen(false)}>
+            <X size={16} />
+          </Button>
         </div>
-      ) : null}
 
-      {resolveModalOpen ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={t("规则测试")}>
-          <Card className="modal-card rules-resolve-modal-card">
-            <div className="modal-header">
-              <div>
-                <h3>{t("规则测试")}</h3>
-                <p>{t("输入地址查看命中规则和请求头。")}</p>
-              </div>
-              <Button variant="ghost" size="sm" onClick={() => setResolveModalOpen(false)}>
-                <X size={16} />
-              </Button>
-            </div>
-
-            <div className="rules-resolve-modal-body">
+        <div className="rules-resolve-modal-body modal-body">
               <div className="field-group">
                 <label className="field-label" htmlFor="resolve-url">
                   {t("目标地址")}
@@ -499,21 +479,21 @@ export function RulesPage() {
                 </div>
               ) : null}
             </div>
-          </Card>
+      </Modal>
+
+      <Modal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        ariaLabel={t("新建规则")}
+      >
+        <div className="modal-header">
+          <h3>{t("新建规则")}</h3>
+          <Button variant="ghost" size="sm" aria-label={t("关闭")} onClick={() => setCreateModalOpen(false)}>
+            <X size={16} />
+          </Button>
         </div>
-      ) : null}
 
-      {createModalOpen ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <Card className="modal-card">
-            <div className="modal-header">
-              <h3>{t("新建规则")}</h3>
-              <Button variant="ghost" size="sm" onClick={() => setCreateModalOpen(false)}>
-                <X size={16} />
-              </Button>
-            </div>
-
-            <form className="form-grid single-column" onSubmit={handleCreateSubmit}>
+        <form className="form-grid single-column modal-body" onSubmit={handleCreateSubmit}>
               <div className="field-group">
                 <label className="field-label" htmlFor="create-rule-prefix">
                   {t("地址前缀")}
@@ -547,9 +527,7 @@ export function RulesPage() {
                 </Button>
               </div>
             </form>
-          </Card>
-        </div>
-      ) : null}
+      </Modal>
     </section>
   );
 }

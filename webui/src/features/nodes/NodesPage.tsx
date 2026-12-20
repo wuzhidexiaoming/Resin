@@ -9,6 +9,7 @@ import { DataTable } from "../../components/ui/DataTable";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
+import { Drawer } from "../../components/ui/OverlayDialog";
 import { SearchableSelect, type SearchableSelectOption } from "../../components/ui/SearchableSelect";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
@@ -940,22 +941,6 @@ export function NodesPage() {
 
   const detailNode = nodeDetailQuery.data ?? selectedNode;
   const drawerVisible = drawerOpen && Boolean(detailNode);
-
-  useEffect(() => {
-    if (!drawerVisible) {
-      return;
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      setDrawerOpen(false);
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerVisible]);
 
   const openDrawer = (hash: string) => {
     setSelectedNodeHash(hash);
@@ -1910,19 +1895,17 @@ export function NodesPage() {
         />
       </Card>
 
-      {drawerVisible && detailNode ? (
-        <div
-          className="drawer-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("节点详情 {{name}}", { name: firstTag(detailNode) })}
-          onClick={() => setDrawerOpen(false)}
-        >
-          <Card className="drawer-panel" onClick={(event) => event.stopPropagation()}>
+      <Drawer
+        open={Boolean(drawerVisible && detailNode)}
+        onClose={() => setDrawerOpen(false)}
+        ariaLabel={detailNode ? t("节点详情 {{name}}", { name: firstTag(detailNode) }) : undefined}
+      >
+        {detailNode ? (
+          <>
             <div className="drawer-header">
               <div>
-                <h3>{firstTag(detailNode)}</h3>
-                <p>{detailNode.node_hash}</p>
+                <h3 title={firstTag(detailNode)}>{firstTag(detailNode)}</h3>
+                <p title={detailNode.node_hash}>{detailNode.node_hash}</p>
               </div>
               <div className="drawer-header-actions">
                 <Button
@@ -2091,11 +2074,11 @@ export function NodesPage() {
                             <span>{t("观测出口 IP")}</span>
                             <p>{q.egress_ip || "-"}</p>
                           </div>
-                          <div>
+                          <div className="stats-grid-item-wide">
                             <span>{t("ASN / 运营商")}</span>
                             <p title={asnOrg || "-"}>{asnOrg || "-"}</p>
                           </div>
-                          <div>
+                          <div className="stats-grid-item-wide">
                             <span>{t("地理归属")}</span>
                             <p title={locationParts.join(" · ") || "-"}>{locationParts.join(" · ") || "-"}</p>
                           </div>
@@ -2294,9 +2277,9 @@ export function NodesPage() {
                 </div>
               </section>
             </div>
-          </Card>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </Drawer>
     </section>
   );
 }

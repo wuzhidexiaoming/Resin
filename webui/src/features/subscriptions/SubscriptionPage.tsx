@@ -12,6 +12,7 @@ import { Card } from "../../components/ui/Card";
 import { DataTable } from "../../components/ui/DataTable";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
+import { Drawer, Modal } from "../../components/ui/OverlayDialog";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { Textarea } from "../../components/ui/Textarea";
@@ -292,22 +293,6 @@ export function SubscriptionPage() {
     }
     editForm.reset(subscriptionToEditForm(selectedSubscription));
   }, [selectedSubscription, editForm]);
-
-  useEffect(() => {
-    if (!drawerVisible) {
-      return;
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      setDrawerOpen(false);
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerVisible]);
 
   const invalidateSubscriptions = async () => {
     await queryClient.invalidateQueries({ queryKey: ["subscriptions"] });
@@ -868,19 +853,17 @@ export function SubscriptionPage() {
         />
       </Card>
 
-      {drawerVisible && selectedSubscription ? (
-        <div
-          className="drawer-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("编辑订阅 {{name}}", { name: selectedSubscription.name })}
-          onClick={() => setDrawerOpen(false)}
-        >
-          <Card className="drawer-panel" onClick={(event) => event.stopPropagation()}>
+      <Drawer
+        open={Boolean(drawerVisible && selectedSubscription)}
+        onClose={() => setDrawerOpen(false)}
+        ariaLabel={selectedSubscription ? t("编辑订阅 {{name}}", { name: selectedSubscription.name }) : undefined}
+      >
+        {selectedSubscription ? (
+          <>
             <div className="drawer-header">
               <div>
-                <h3>{selectedSubscription.name}</h3>
-                <p>{selectedSubscription.id}</p>
+                <h3 title={selectedSubscription.name}>{selectedSubscription.name}</h3>
+                <p title={selectedSubscription.id}>{selectedSubscription.id}</p>
               </div>
               <div className="drawer-header-actions">
                 <Button
@@ -905,7 +888,7 @@ export function SubscriptionPage() {
                 </div>
 
                 <div className="stats-grid">
-                  <div>
+                  <div className="stats-grid-item-wide">
                     <span>{t("创建时间")}</span>
                     <p>{formatDateTime(selectedSubscription.created_at)}</p>
                   </div>
@@ -1161,21 +1144,23 @@ export function SubscriptionPage() {
                 </div>
               </section>
             </div>
-          </Card>
+          </>
+        ) : null}
+      </Drawer>
+
+      <Modal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        ariaLabel={t("新建订阅")}
+      >
+        <div className="modal-header">
+          <h3>{t("新建订阅")}</h3>
+          <Button variant="ghost" size="sm" aria-label={t("关闭")} onClick={() => setCreateModalOpen(false)}>
+            <X size={16} />
+          </Button>
         </div>
-      ) : null}
 
-      {createModalOpen ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <Card className="modal-card">
-            <div className="modal-header">
-              <h3>{t("新建订阅")}</h3>
-              <Button variant="ghost" size="sm" onClick={() => setCreateModalOpen(false)}>
-                <X size={16} />
-              </Button>
-            </div>
-
-            <form className="form-grid" onSubmit={onCreateSubmit}>
+        <form className="form-grid modal-body" onSubmit={onCreateSubmit}>
               <input type="hidden" {...createForm.register("source_type")} />
 
               <div className="subscription-switch-item field-span-2">
@@ -1376,9 +1361,7 @@ export function SubscriptionPage() {
                 </Button>
               </div>
             </form>
-          </Card>
-        </div>
-      ) : null}
+      </Modal>
     </section>
   );
 }

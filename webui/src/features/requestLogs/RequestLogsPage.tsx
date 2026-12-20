@@ -10,6 +10,7 @@ import { Card } from "../../components/ui/Card";
 import { DataTable } from "../../components/ui/DataTable";
 import { CursorPagination } from "../../components/ui/CursorPagination";
 import { Input } from "../../components/ui/Input";
+import { Drawer } from "../../components/ui/OverlayDialog";
 import { Select } from "../../components/ui/Select";
 import { ToastContainer } from "../../components/ui/Toast";
 import { useToast } from "../../hooks/useToast";
@@ -529,22 +530,6 @@ export function RequestLogsPage() {
     staleTime: 30_000,
   });
 
-  useEffect(() => {
-    if (!drawerVisible) {
-      return;
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      setDrawerOpen(false);
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerVisible]);
-
   const updateFilter = <K extends keyof FilterDraft>(key: K, value: FilterDraft[K]) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
     setCursorStack([""]);
@@ -837,7 +822,7 @@ export function RequestLogsPage() {
                 />
               </div>
 
-              <div className="logs-filter-item">
+              <div className="logs-filter-item logs-filter-item-target">
                 <label htmlFor="logs-target-host" className="inline-filter-label">
                   {t("目标主机")}
                 </label>
@@ -983,19 +968,19 @@ export function RequestLogsPage() {
         />
       </Card>
 
-      {drawerVisible && detailLog ? (
-        <div
-          className="drawer-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("请求日志详情 {{id}}", { id: detailLog.id })}
-          onClick={() => setDrawerOpen(false)}
-        >
-          <Card className="drawer-panel" onClick={(event) => event.stopPropagation()}>
+      <Drawer
+        open={Boolean(drawerVisible && detailLog)}
+        onClose={() => setDrawerOpen(false)}
+        ariaLabel={detailLog ? t("请求日志详情 {{id}}", { id: detailLog.id }) : undefined}
+      >
+        {detailLog ? (
+          <>
             <div className="drawer-header">
               <div>
-                <h3>{detailLog.target_host || detailLog.account || t("请求日志详情")}</h3>
-                <p>{detailLog.id}</p>
+                <h3 title={detailLog.target_host || detailLog.account || t("请求日志详情")}>
+                  {detailLog.target_host || detailLog.account || t("请求日志详情")}
+                </h3>
+                <p title={detailLog.id}>{detailLog.id}</p>
               </div>
               <div className="drawer-header-actions">
                 <Button variant="ghost" size="sm" aria-label={t("关闭详情面板")} onClick={() => setDrawerOpen(false)}>
@@ -1019,7 +1004,7 @@ export function RequestLogsPage() {
                 ) : null}
 
                 <div className="stats-grid">
-                  <div>
+                  <div className="stats-grid-item-wide">
                     <span>{t("时间")}</span>
                     <p>{formatDateTime(detailLog.ts)}</p>
                   </div>
@@ -1118,7 +1103,7 @@ export function RequestLogsPage() {
                   <p>{t("请求目标与命中节点信息。")}</p>
                 </div>
 
-                <div className="stats-grid">
+                <div className="stats-grid stats-grid-single-mobile">
                   <div>
                     <span>{t("目标地址")}</span>
                     <p>{detailLog.target_host || "-"}</p>
@@ -1211,9 +1196,9 @@ export function RequestLogsPage() {
                 )}
               </section>
             </div>
-          </Card>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </Drawer>
     </section>
   );
 }

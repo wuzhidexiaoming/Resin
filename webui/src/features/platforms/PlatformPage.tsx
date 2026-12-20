@@ -21,6 +21,7 @@ import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
+import { Modal } from "../../components/ui/OverlayDialog";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { Textarea } from "../../components/ui/Textarea";
@@ -868,17 +869,19 @@ export function PlatformPage() {
         />
       </Card>
 
-      {createModalOpen ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <Card className="modal-card">
-            <div className="modal-header">
-              <h3>{t("新建平台")}</h3>
-              <Button variant="ghost" size="sm" aria-label={t("关闭")} onClick={() => setCreateModalOpen(false)}>
-                <X size={16} aria-hidden="true" />
-              </Button>
-            </div>
+      <Modal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        ariaLabel={t("新建平台")}
+      >
+        <div className="modal-header">
+          <h3>{t("新建平台")}</h3>
+          <Button variant="ghost" size="sm" aria-label={t("关闭")} onClick={() => setCreateModalOpen(false)}>
+            <X size={16} aria-hidden="true" />
+          </Button>
+        </div>
 
-            <form className="form-grid" onSubmit={onCreateSubmit}>
+        <form className="form-grid modal-body" onSubmit={onCreateSubmit}>
               <div className="field-group">
                 <label className="field-label" htmlFor="create-name">
                   {t("名称")}
@@ -1023,9 +1026,7 @@ export function PlatformPage() {
                 </Button>
               </div>
             </form>
-          </Card>
-        </div>
-      ) : null}
+      </Modal>
     </section>
   );
 }

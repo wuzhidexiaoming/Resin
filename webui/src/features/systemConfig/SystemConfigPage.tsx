@@ -359,23 +359,10 @@ export function SystemConfigPage() {
     return (
       <button
         type="button"
+        className="syscfg-restore-btn"
         title={displayVal ? t("恢复为默认值: {{value}}", { value: displayVal }) : t("恢复为默认值")}
+        aria-label={displayVal ? t("恢复为默认值: {{value}}", { value: displayVal }) : t("恢复为默认值")}
         onClick={() => handleRestoreDefault(fieldKey)}
-        style={{
-          background: "transparent",
-          border: "none",
-          cursor: "pointer",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: "var(--text-muted, #888)",
-          padding: "4px",
-          marginLeft: "4px",
-          opacity: 0.6,
-          transition: "opacity 0.2s"
-        }}
-        onMouseEnter={(e) => e.currentTarget.style.opacity = "1"}
-        onMouseLeave={(e) => e.currentTarget.style.opacity = "0.6"}
       >
         <RotateCcw size={14} />
       </button>
@@ -994,7 +981,7 @@ export function SystemConfigPage() {
                   value={displayedPatchText}
                   onChange={handlePatchEdit}
                   rows={10}
-                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace', fontSize: "12px", width: "100%", resize: "vertical", backgroundColor: "var(--surface-sunken)", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}
+                  className="syscfg-patch-textarea"
                   spellCheck={false}
                 />
               </div>

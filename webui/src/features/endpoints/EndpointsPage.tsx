@@ -10,12 +10,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
+import { Drawer, Modal } from "../../components/ui/OverlayDialog";
 import { Switch } from "../../components/ui/Switch";
 import { ToastContainer } from "../../components/ui/Toast";
 import { useToast } from "../../hooks/useToast";
@@ -134,16 +135,6 @@ function EndpointForm({ endpoint, endpoints, pending, onClose, onSubmit }: Endpo
   const isEditing = Boolean(endpoint);
   const readOnly = endpoint?.read_only ?? false;
   const authPolicyAvailable = form.allow_http_forward || form.allow_socks5;
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !pending) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, pending]);
 
   const setProtocol = (
     field: "allow_http_forward" | "allow_http_reverse" | "allow_socks5",
@@ -659,23 +650,18 @@ export function EndpointsPage() {
         />
       </Card>
 
-      {editingEndpoint ? (
-        <div
-          className="drawer-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={editingEndpoint.read_only ? t("接入点详情") : t("编辑接入点")}
-          onClick={() => {
-            if (!updateMutation.isPending) {
-              closeEditDrawer();
-            }
-          }}
-        >
-          <Card className="drawer-panel" onClick={(event) => event.stopPropagation()}>
+      <Drawer
+        open={Boolean(editingEndpoint)}
+        onClose={closeEditDrawer}
+        dismissable={!updateMutation.isPending}
+        ariaLabel={editingEndpoint ? (editingEndpoint.read_only ? t("接入点详情") : t("编辑接入点")) : undefined}
+      >
+        {editingEndpoint ? (
+          <>
             <div className="drawer-header">
               <div>
-                <h3>{editingEndpoint.port}</h3>
-                <p>{editingEndpoint.id}</p>
+                <h3 title={String(editingEndpoint.port)}>{editingEndpoint.port}</h3>
+                <p title={editingEndpoint.id}>{editingEndpoint.id}</p>
               </div>
               <div className="drawer-header-actions">
                 <Button
@@ -733,47 +719,40 @@ export function EndpointsPage() {
                 </section>
               ) : null}
             </div>
-          </Card>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </Drawer>
 
-      {createModalOpen ? (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="endpoint-create-title"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !createMutation.isPending) {
-              closeCreateModal();
-            }
-          }}
-        >
-          <Card className="modal-card">
-            <div className="modal-header">
-              <h3 id="endpoint-create-title">{t("新建接入点")}</h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={closeCreateModal}
-                disabled={createMutation.isPending}
-                title={t("关闭")}
-                aria-label={t("关闭")}
-              >
-                <X size={16} />
-              </Button>
-            </div>
-            <EndpointForm
-              key="create"
-              endpoint={null}
-              endpoints={endpoints}
-              pending={createMutation.isPending}
-              onClose={closeCreateModal}
-              onSubmit={submitCreateEndpoint}
-            />
-          </Card>
+      <Modal
+        open={createModalOpen}
+        onClose={closeCreateModal}
+        dismissable={!createMutation.isPending}
+        ariaLabelledBy="endpoint-create-title"
+      >
+        <div className="modal-header">
+          <h3 id="endpoint-create-title">{t("新建接入点")}</h3>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={closeCreateModal}
+            disabled={createMutation.isPending}
+            title={t("关闭")}
+            aria-label={t("关闭")}
+          >
+            <X size={16} />
+          </Button>
         </div>
-      ) : null}
+        <div className="modal-body">
+          <EndpointForm
+            key="create"
+            endpoint={null}
+            endpoints={endpoints}
+            pending={createMutation.isPending}
+            onClose={closeCreateModal}
+            onSubmit={submitCreateEndpoint}
+          />
+        </div>
+      </Modal>
     </section>
   );
 }

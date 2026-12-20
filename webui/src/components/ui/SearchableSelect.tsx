@@ -376,6 +376,24 @@ export function SearchableSelect({
     const vpHeight = vv ? Math.min(layoutHeight, vv.height) : layoutHeight;
     const vpTop = vv?.offsetTop ?? 0;
     const vpLeft = vv?.offsetLeft ?? 0;
+    const isMobileSheet = vpWidth <= 640;
+
+    if (isMobileSheet) {
+      const panelWidth = Math.max(200, Math.floor(vpWidth - VIEWPORT_MARGIN * 2));
+      const panelMaxHeight = Math.max(180, Math.min(380, Math.floor(vpHeight - 24)));
+
+      panelEl.dataset.mobile = "true";
+      panelEl.dataset.placement = "bottom";
+      panelEl.dataset.align = "start";
+      panelEl.style.width = `${panelWidth}px`;
+      panelEl.style.left = `${Math.round(vpLeft + VIEWPORT_MARGIN)}px`;
+      panelEl.style.top = `${Math.round(vpTop + 12)}px`;
+      panelEl.style.bottom = "auto";
+      panelEl.style.maxHeight = `${panelMaxHeight}px`;
+      return true;
+    }
+
+    delete panelEl.dataset.mobile;
 
     if (rect.bottom < vpTop || rect.top > vpTop + vpHeight) {
       return false;
@@ -719,6 +737,15 @@ export function SearchableSelect({
             <X size={13} aria-hidden="true" />
           </button>
         ) : null}
+        <button
+          type="button"
+          className="searchable-select-mobile-close"
+          aria-label={t("关闭")}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => closeDropdown(true)}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
       </div>
 
       <ul
