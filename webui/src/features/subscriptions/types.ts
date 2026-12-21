@@ -4,6 +4,8 @@ export type Subscription = {
   source_type: "remote" | "local";
   url: string;
   content: string;
+  node_include_regexes: string[];
+  node_exclude_regexes: string[];
   update_interval: string;
   node_count: number;
   healthy_node_count: number;
@@ -32,6 +34,8 @@ export type SubscriptionCreateInput = {
   source_type?: "remote" | "local";
   url?: string;
   content?: string;
+  node_include_regexes?: string[];
+  node_exclude_regexes?: string[];
   update_interval?: string;
   enabled?: boolean;
   default_routing_disabled?: boolean;
@@ -46,6 +50,8 @@ export type SubscriptionUpdateInput = {
   name?: string;
   url?: string;
   content?: string;
+  node_include_regexes?: string[];
+  node_exclude_regexes?: string[];
   update_interval?: string;
   enabled?: boolean;
   default_routing_disabled?: boolean;
@@ -54,4 +60,38 @@ export type SubscriptionUpdateInput = {
   chain_proxy?: boolean;
   chain_relay?: boolean;
   ephemeral_node_evict_delay?: string;
+};
+
+export type SubscriptionFilterPreviewRequest = {
+  url: string;
+  node_include_regexes: string[];
+  node_exclude_regexes: string[];
+  force_refresh?: boolean;
+};
+
+export type SubscriptionFilterPreviewNode = {
+  tag: string;
+  type: string;
+  node_hash: string;
+};
+
+export type SubscriptionFilterPreviewFilteredNode = {
+  tag: string;
+  type: string;
+  node_hash: string;
+  reason: "excluded" | "not_included";
+  matched_rule?: string;
+};
+
+export type SubscriptionFilterPreviewResponse = {
+  total_count: number;
+  kept_count: number;
+  filtered_count: number;
+  unique_kept_count: number;
+  from_cache: boolean;
+  fetched_at: string;
+  kept_nodes: SubscriptionFilterPreviewNode[];
+  filtered_nodes: SubscriptionFilterPreviewFilteredNode[];
+  kept_truncated: boolean;
+  filtered_truncated: boolean;
 };

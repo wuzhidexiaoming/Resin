@@ -12,6 +12,7 @@ import (
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/platform"
+	"github.com/Resinat/Resin/internal/subscription"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -323,19 +324,36 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 	if s.SourceType != "remote" && s.SourceType != "local" {
 		return fmt.Errorf("source_type: must be remote or local, got %q", s.SourceType)
 	}
+	if s.SourceType == "local" && (len(s.NodeIncludeRegexes) > 0 || len(s.NodeExcludeRegexes) > 0) {
+		return fmt.Errorf("node regex filters are only supported for remote subscriptions")
+	}
+	if _, err := subscription.CompileNodeFilter(s.NodeIncludeRegexes, s.NodeExcludeRegexes); err != nil {
+		return err
+	}
+	nodeIncludeJSON, err := encodeStringSliceJSON(s.NodeIncludeRegexes)
+	if err != nil {
+		return fmt.Errorf("encode subscription %s node_include_regexes: %w", s.ID, err)
+	}
+	nodeExcludeJSON, err := encodeStringSliceJSON(s.NodeExcludeRegexes)
+	if err != nil {
+		return fmt.Errorf("encode subscription %s node_exclude_regexes: %w", s.ID, err)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	_, err := r.db.Exec(`
-			INSERT INTO subscriptions (id, name, source_type, url, content, update_interval_ns, enabled,
-			                           ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = r.db.Exec(`
+			INSERT INTO subscriptions (id, name, source_type, url, content, node_include_regexes_json, node_exclude_regexes_json,
+			                           update_interval_ns, enabled, ephemeral, incremental_alive_nodes,
+			                           ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				name               = excluded.name,
 				source_type        = excluded.source_type,
 				url                = excluded.url,
 				content            = excluded.content,
+				node_include_regexes_json = excluded.node_include_regexes_json,
+				node_exclude_regexes_json = excluded.node_exclude_regexes_json,
 				update_interval_ns = excluded.update_interval_ns,
 				enabled            = excluded.enabled,
 				ephemeral          = excluded.ephemeral,
@@ -345,8 +363,9 @@ func (r *StateRepo) UpsertSubscription(s model.Subscription) error {
 				default_routing_disabled = excluded.default_routing_disabled,
 				ephemeral_node_evict_delay_ns = excluded.ephemeral_node_evict_delay_ns,
 				updated_at_ns      = excluded.updated_at_ns
-		`, s.ID, s.Name, s.SourceType, s.URL, s.Content, s.UpdateIntervalNs, s.Enabled,
-		s.Ephemeral, s.IncrementalAliveNodes, s.EphemeralNodeEvictDelayNs, s.CreatedAtNs, s.UpdatedAtNs, s.ChainProxy, s.ChainRelay, s.DefaultRoutingDisabled)
+		`, s.ID, s.Name, s.SourceType, s.URL, s.Content, nodeIncludeJSON, nodeExcludeJSON,
+		s.UpdateIntervalNs, s.Enabled, s.Ephemeral, s.IncrementalAliveNodes,
+		s.EphemeralNodeEvictDelayNs, s.CreatedAtNs, s.UpdatedAtNs, s.ChainProxy, s.ChainRelay, s.DefaultRoutingDisabled)
 	return err
 }
 
@@ -368,8 +387,9 @@ func (r *StateRepo) DeleteSubscription(id string) error {
 
 // ListSubscriptions returns all subscriptions.
 func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
-	rows, err := r.db.Query(`SELECT id, name, source_type, url, content, update_interval_ns, enabled,
-		ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns, created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled FROM subscriptions`)
+	rows, err := r.db.Query(`SELECT id, name, source_type, url, content, node_include_regexes_json, node_exclude_regexes_json,
+		update_interval_ns, enabled, ephemeral, incremental_alive_nodes, ephemeral_node_evict_delay_ns,
+		created_at_ns, updated_at_ns, chain_proxy, chain_relay, default_routing_disabled FROM subscriptions`)
 	if err != nil {
 		return nil, err
 	}
@@ -378,13 +398,25 @@ func (r *StateRepo) ListSubscriptions() ([]model.Subscription, error) {
 	var result []model.Subscription
 	for rows.Next() {
 		var s model.Subscription
-		if err := rows.Scan(&s.ID, &s.Name, &s.SourceType, &s.URL, &s.Content, &s.UpdateIntervalNs, &s.Enabled,
-			&s.Ephemeral, &s.IncrementalAliveNodes, &s.EphemeralNodeEvictDelayNs, &s.CreatedAtNs, &s.UpdatedAtNs, &s.ChainProxy, &s.ChainRelay, &s.DefaultRoutingDisabled); err != nil {
+		var nodeIncludeJSON, nodeExcludeJSON string
+		if err := rows.Scan(&s.ID, &s.Name, &s.SourceType, &s.URL, &s.Content, &nodeIncludeJSON, &nodeExcludeJSON,
+			&s.UpdateIntervalNs, &s.Enabled, &s.Ephemeral, &s.IncrementalAliveNodes, &s.EphemeralNodeEvictDelayNs,
+			&s.CreatedAtNs, &s.UpdatedAtNs, &s.ChainProxy, &s.ChainRelay, &s.DefaultRoutingDisabled); err != nil {
 			return nil, err
 		}
 		if s.SourceType == "" {
 			s.SourceType = "remote"
 		}
+		includeRegexes, err := decodeStringSliceJSON(nodeIncludeJSON)
+		if err != nil {
+			return nil, fmt.Errorf("decode subscription %s node_include_regexes_json: %w", s.ID, err)
+		}
+		excludeRegexes, err := decodeStringSliceJSON(nodeExcludeJSON)
+		if err != nil {
+			return nil, fmt.Errorf("decode subscription %s node_exclude_regexes_json: %w", s.ID, err)
+		}
+		s.NodeIncludeRegexes = includeRegexes
+		s.NodeExcludeRegexes = excludeRegexes
 		result = append(result, s)
 	}
 	return result, rows.Err()

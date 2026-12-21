@@ -2,6 +2,7 @@ package topology
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"runtime"
 	"sync"
@@ -57,16 +58,27 @@ func NewSubscriptionScheduler(cfg SchedulerConfig) *SubscriptionScheduler {
 		downloader:         cfg.Downloader,
 		downloadCtx:        downloadCtx,
 		cancelDownload:     cancelDownload,
+		Fetcher:            cfg.Fetcher,
 		onSubUpdated:       cfg.OnSubUpdated,
 		onSubReenabledNode: cfg.OnSubReenabledNode,
 		stopCh:             make(chan struct{}),
 	}
-	if cfg.Fetcher != nil {
-		sched.Fetcher = cfg.Fetcher
-	} else {
-		sched.Fetcher = sched.fetchViaDownloader
-	}
 	return sched
+}
+
+// Fetch downloads subscription content using an injected Fetcher when present,
+// otherwise delegating to the configured downloader with ctx.
+func (s *SubscriptionScheduler) Fetch(ctx context.Context, url string) ([]byte, error) {
+	if s.Fetcher != nil {
+		return s.Fetcher(url)
+	}
+	if s.downloader == nil {
+		return nil, fmt.Errorf("scheduler: downloader is not configured")
+	}
+	if ctx == nil {
+		ctx = s.downloadCtx
+	}
+	return s.downloader.Download(ctx, url)
 }
 
 // Start launches the background scheduler goroutine.
@@ -193,10 +205,12 @@ func (s *SubscriptionScheduler) runUpdatesWithWorkerLimit(subs []*subscription.S
 func (s *SubscriptionScheduler) UpdateSubscription(sub *subscription.Subscription) {
 	attemptStartedNs := time.Now().UnixNano()
 	attemptSeq := sub.NextAttemptSeq()
-	attemptURL := sub.URL()
-	attemptSourceType := sub.SourceType()
-	attemptContent := sub.Content()
-	attemptConfigVersion := sub.ConfigVersion()
+	snap := sub.FetchSnapshot()
+	attemptURL := snap.URL
+	attemptSourceType := snap.SourceType
+	attemptContent := snap.Content
+	attemptFilter := snap.NodeFilter
+	attemptConfigVersion := snap.ConfigVersion
 
 	// 1. Fetch/read content (lock-free).
 	var (
@@ -206,7 +220,7 @@ func (s *SubscriptionScheduler) UpdateSubscription(sub *subscription.Subscriptio
 	if attemptSourceType == subscription.SourceTypeLocal {
 		body = []byte(attemptContent)
 	} else {
-		body, err = s.Fetcher(attemptURL)
+		body, err = s.Fetch(s.downloadCtx, attemptURL)
 		if err != nil {
 			s.handleUpdateFailure(sub, attemptStartedNs, attemptSeq, attemptConfigVersion, "fetch", err)
 			return
@@ -220,10 +234,15 @@ func (s *SubscriptionScheduler) UpdateSubscription(sub *subscription.Subscriptio
 		return
 	}
 
+	applyNodeFilter := attemptSourceType == subscription.SourceTypeRemote && attemptFilter != nil && !attemptFilter.Empty()
+
 	// 3. Build refreshed managed nodes map (lock-free, pure computation).
 	refreshedManagedNodes := subscription.NewManagedNodes()
 	rawByHash := make(map[node.Hash][]byte)
 	for _, p := range parsed {
+		if applyNodeFilter && !attemptFilter.MatchTag(p.Tag) {
+			continue
+		}
 		h := node.HashFromRawOptions(p.RawOptions)
 		existing, _ := refreshedManagedNodes.LoadNode(h)
 		existing.Tags = append(existing.Tags, p.Tag)
@@ -256,7 +275,23 @@ func (s *SubscriptionScheduler) UpdateSubscription(sub *subscription.Subscriptio
 					return true
 				}
 				if entry, ok := s.pool.GetEntry(h); ok && !shouldRemoveUnhealthyNodeForIncrementalMode(entry) {
-					mergedManagedNodes.StoreNode(h, oldNode)
+					if applyNodeFilter {
+						keptTags := make([]string, 0, len(oldNode.Tags))
+						for _, tag := range oldNode.Tags {
+							if attemptFilter.MatchTag(tag) {
+								keptTags = append(keptTags, tag)
+							}
+						}
+						if len(keptTags) == 0 {
+							return true
+						}
+						mergedManagedNodes.StoreNode(h, subscription.ManagedNode{
+							Tags:    keptTags,
+							Evicted: false,
+						})
+					} else {
+						mergedManagedNodes.StoreNode(h, oldNode)
+					}
 				}
 				return true
 			})
@@ -460,6 +495,4 @@ func (s *SubscriptionScheduler) RenameSubscription(sub *subscription.Subscriptio
 	})
 }
 
-func (s *SubscriptionScheduler) fetchViaDownloader(url string) ([]byte, error) {
-	return s.downloader.Download(s.downloadCtx, url)
-}
+

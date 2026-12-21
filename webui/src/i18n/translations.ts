@@ -966,6 +966,39 @@ Note: Once enabled, requests without authentication information are rejected ins
     "Batch IP quality probe finished: {{succeeded}} succeeded ({{cached}} cached), {{failed}} failed",
   "批量 IP 质量检测完成：共 {{succeeded}} 个（缓存命中 {{cached}} 个）":
     "Batch IP quality probe finished: {{succeeded}} probed ({{cached}} cached)",
+  "节点名称正则过滤": "Node Name Regex Filtering",
+  "匹配节点原始名称（不含订阅名前缀），每行一条 Go 正则；先筛保留，再做排除，支持 (?i) 忽略大小写。":
+    "Matches each node's raw name (without subscription prefix), one Go regex per line. Include rules run first, then exclude rules. Supports (?i) for case-insensitive matching.",
+  "排除正则（命中即过滤）": "Exclude Regexes (Drop on Match)",
+  "保留正则（可选，仅保留命中节点）": "Include Regexes (Optional, Keep Matches Only)",
+  "每行一条正则，例如：\n剩余流量\n套餐到期|过期\n官网|通知":
+    "One regex per line, e.g.:\nRemaining Traffic\nExpire|Expired\nWebsite|Notice",
+  "留空保留全部；每行一条，例如：\n香港|HK\n日本|JP":
+    "Leave empty to keep all; one per line, e.g.:\nHong Kong|HK\nJapan|JP",
+  "请先填写有效的 http/https 订阅链接": "Enter a valid http/https subscription URL first",
+  "预览中...": "Previewing...",
+  "预览过滤结果": "Preview Filter Result",
+  "重新拉取": "Re-fetch",
+  "规则或链接已变更，请重新预览": "Rules or URL changed — preview again",
+  "警告：当前规则过滤掉了全部节点，保存后该订阅将无可用节点。":
+    "Warning: current rules filtered out every node. Saving will leave this subscription with no nodes.",
+  "解析总计": "Total Parsed",
+  "最终保留": "Kept",
+  "去重后 {{count}}": "{{count}} unique",
+  "已过滤": "Filtered",
+  "来自缓存 · {{time}}": "Cached · {{time}}",
+  "实时拉取 · {{time}}": "Fetched · {{time}}",
+  "过滤预览分类": "Filter preview tabs",
+  "已过滤节点 ({{count}})": "Filtered ({{count}})",
+  "最终保留节点 ({{count}})": "Kept ({{count}})",
+  "搜索节点名称": "Search node names",
+  "无名称": "Unnamed",
+  "排除: {{rule}}": "Excluded: {{rule}}",
+  "未命中保留规则": "Not matched by include rules",
+  "当前规则未过滤任何节点": "No nodes were filtered by current rules",
+  "当前没有保留的节点": "No nodes were kept",
+  "明细仅展示前 2000 条，上方统计数字为全量精确值。":
+    "Only the first 2,000 items are shown. Counts above reflect the full result.",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {

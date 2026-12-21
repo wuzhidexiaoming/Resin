@@ -1324,3 +1324,187 @@ func TestScheduler_SetSubscriptionEnabled_ReenabledCallbackSkipsAlreadyEnabledSh
 		t.Fatalf("reenabled callback hash = %s, want %s", got[0].Hex(), hRecovered.Hex())
 	}
 }
+
+func TestScheduler_UpdateSubscription_NodeFilters_RemoteIncludeExclude(t *testing.T) {
+	subMgr := NewSubscriptionManager()
+	sub := subscription.NewSubscription("s1", "RemoteFiltered", "http://example.com/sub", true, false)
+	compiled, err := subscription.CompileNodeFilter([]string{"香港|HK", "日本|JP"}, []string{"过期|剩余流量"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.SetNodeFilters([]string{"香港|HK", "日本|JP"}, []string{"过期|剩余流量"}, compiled)
+	subMgr.Register(sub)
+
+	pool := newTestPool(subMgr)
+	body := makeSubscriptionJSON(
+		`{"type":"shadowsocks","tag":"香港-IEPL-01","server":"1.1.1.1","server_port":443}`,
+		`{"type":"shadowsocks","tag":"香港-过期-02","server":"2.2.2.2","server_port":443}`,
+		`{"type":"shadowsocks","tag":"剩余流量：10GB","server":"3.3.3.3","server_port":443}`,
+		`{"type":"shadowsocks","tag":"US-01","server":"4.4.4.4","server_port":443}`,
+		`{"type":"shadowsocks","tag":"JP-01","server":"5.5.5.5","server_port":443}`,
+	)
+	sched := newTestScheduler(subMgr, pool, makeMockFetcher(body, nil))
+
+	sched.UpdateSubscription(sub)
+
+	if sub.GetLastError() != "" {
+		t.Fatalf("unexpected last error: %q", sub.GetLastError())
+	}
+	if pool.Size() != 2 {
+		t.Fatalf("pool size = %d, want 2", pool.Size())
+	}
+	hHK := node.HashFromRawOptions([]byte(`{"type":"shadowsocks","tag":"香港-IEPL-01","server":"1.1.1.1","server_port":443}`))
+	hJP := node.HashFromRawOptions([]byte(`{"type":"shadowsocks","tag":"JP-01","server":"5.5.5.5","server_port":443}`))
+	if _, ok := pool.GetEntry(hHK); !ok {
+		t.Fatal("expected 香港-IEPL-01 to be kept")
+	}
+	if _, ok := pool.GetEntry(hJP); !ok {
+		t.Fatal("expected JP-01 to be kept")
+	}
+}
+
+func TestScheduler_UpdateSubscription_NodeFilters_SkippedForLocal(t *testing.T) {
+	subMgr := NewSubscriptionManager()
+	sub := subscription.NewSubscription("s-local", "LocalSub", "", true, false)
+	sub.SetSourceType(subscription.SourceTypeLocal)
+	sub.SetContent(string(makeSubscriptionJSON(
+		`{"type":"shadowsocks","tag":"剩余流量：10GB","server":"1.1.1.1","server_port":443}`,
+		`{"type":"shadowsocks","tag":"HK-01","server":"2.2.2.2","server_port":443}`,
+	)))
+	// Even if a filter were somehow attached directly in memory, local must skip it.
+	compiled, err := subscription.CompileNodeFilter(nil, []string{"剩余流量"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.SetNodeFilters(nil, []string{"剩余流量"}, compiled)
+	subMgr.Register(sub)
+
+	pool := newTestPool(subMgr)
+	sched := newTestScheduler(subMgr, pool, makeMockFetcher(nil, errors.New("should not fetch local")))
+	sched.UpdateSubscription(sub)
+
+	if sub.GetLastError() != "" {
+		t.Fatalf("unexpected last error: %q", sub.GetLastError())
+	}
+	if pool.Size() != 2 {
+		t.Fatalf("local subscription should ignore node filters: pool size = %d, want 2", pool.Size())
+	}
+}
+
+func TestScheduler_UpdateSubscription_NodeFilters_IncrementalAlivePrunesExcluded(t *testing.T) {
+	subMgr := NewSubscriptionManager()
+	sub := subscription.NewSubscription("s-inc", "IncRemote", "http://example.com/sub", true, false)
+	sub.SetIncrementalAliveNodes(true)
+	subMgr.Register(sub)
+
+	pool := newTestPool(subMgr)
+	rawKeep := `{"type":"shadowsocks","tag":"HK-01","server":"1.1.1.1","server_port":443}`
+	rawExclude := `{"type":"shadowsocks","tag":"HK-过期","server":"2.2.2.2","server_port":443}`
+	rawNew := `{"type":"shadowsocks","tag":"JP-01","server":"3.3.3.3","server_port":443}`
+	hKeep := node.HashFromRawOptions([]byte(rawKeep))
+	hExclude := node.HashFromRawOptions([]byte(rawExclude))
+	hNew := node.HashFromRawOptions([]byte(rawNew))
+
+	sched := newTestScheduler(subMgr, pool, makeMockFetcher(makeSubscriptionJSON(rawKeep, rawExclude), nil))
+	sched.UpdateSubscription(sub)
+
+	// Mark both existing nodes as healthy/alive so incremental mode would normally retain them.
+	for _, h := range []node.Hash{hKeep, hExclude} {
+		entry, ok := pool.GetEntry(h)
+		if !ok {
+			t.Fatalf("expected node %s in pool", h.Hex())
+		}
+		entry.CircuitOpenSince.Store(0)
+	}
+
+	// Add an exclude rule matching HK-过期 and refresh with only JP-01 upstream.
+	compiled, err := subscription.CompileNodeFilter(nil, []string{"过期"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.SetNodeFilters(nil, []string{"过期"}, compiled)
+	sched.Fetcher = makeMockFetcher(makeSubscriptionJSON(rawNew), nil)
+	sched.UpdateSubscription(sub)
+
+	if _, ok := pool.GetEntry(hExclude); ok {
+		t.Fatal("excluded alive node should be pruned even in incremental alive mode")
+	}
+	if _, ok := pool.GetEntry(hKeep); !ok {
+		t.Fatal("non-excluded alive node should be kept in incremental alive mode")
+	}
+	if _, ok := pool.GetEntry(hNew); !ok {
+		t.Fatal("newly fetched non-excluded node should be added")
+	}
+}
+
+func TestScheduler_UpdateSubscription_NodeFilters_AllFilteredClearsPool(t *testing.T) {
+	subMgr := NewSubscriptionManager()
+	sub := subscription.NewSubscription("s-all", "AllFiltered", "http://example.com/sub", true, false)
+	subMgr.Register(sub)
+
+	pool := newTestPool(subMgr)
+	body := makeSubscriptionJSON(
+		`{"type":"shadowsocks","tag":"过期-1","server":"1.1.1.1","server_port":443}`,
+		`{"type":"shadowsocks","tag":"过期-2","server":"2.2.2.2","server_port":443}`,
+	)
+	sched := newTestScheduler(subMgr, pool, makeMockFetcher(body, nil))
+	sched.UpdateSubscription(sub)
+	if pool.Size() != 2 {
+		t.Fatalf("initial pool size = %d, want 2", pool.Size())
+	}
+
+	compiled, err := subscription.CompileNodeFilter(nil, []string{"过期"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.SetNodeFilters(nil, []string{"过期"}, compiled)
+	sched.UpdateSubscription(sub)
+
+	if sub.GetLastError() != "" {
+		t.Fatalf("all-filtered refresh should succeed with empty last_error, got %q", sub.GetLastError())
+	}
+	if pool.Size() != 0 {
+		t.Fatalf("expected empty pool after all nodes filtered, got %d", pool.Size())
+	}
+	if sub.ManagedNodes().Size() != 0 {
+		t.Fatalf("expected 0 managed nodes, got %d", sub.ManagedNodes().Size())
+	}
+}
+
+func TestScheduler_UpdateSubscription_NodeFilters_ConfigVersionDropsStaleAttempt(t *testing.T) {
+	subMgr := NewSubscriptionManager()
+	sub := subscription.NewSubscription("s-stale", "StaleFilter", "http://example.com/sub", true, false)
+	subMgr.Register(sub)
+
+	pool := newTestPool(subMgr)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	body := makeSubscriptionJSON(
+		`{"type":"shadowsocks","tag":"过期-1","server":"1.1.1.1","server_port":443}`,
+	)
+
+	sched := newTestScheduler(subMgr, pool, func(url string) ([]byte, error) {
+		close(started)
+		<-release
+		return body, nil
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sched.UpdateSubscription(sub)
+	}()
+
+	<-started
+	compiled, err := subscription.CompileNodeFilter(nil, []string{"过期"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.SetNodeFilters(nil, []string{"过期"}, compiled)
+	close(release)
+	<-done
+
+	if pool.Size() != 0 {
+		t.Fatalf("stale refresh using old filter must be discarded, pool size = %d", pool.Size())
+	}
+}

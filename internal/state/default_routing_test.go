@@ -14,6 +14,7 @@ func TestSubscriptionDefaultRoutingMigrationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
+		"000013_subscriptions_add_node_filters.down.sql",
 		"000012_platforms_add_proxy_token.down.sql",
 		"000011_subscription_default_routing.down.sql",
 	} {

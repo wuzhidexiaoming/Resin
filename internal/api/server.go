@@ -102,6 +102,7 @@ func NewServerWithAddress(
 		// Subscriptions.
 		authed.Handle("GET /api/v1/subscriptions", HandleListSubscriptions(cp))
 		authed.Handle("POST /api/v1/subscriptions", HandleCreateSubscription(cp))
+		authed.Handle("POST /api/v1/subscriptions/preview-filter", HandlePreviewSubscriptionFilter(cp))
 		authed.Handle("GET /api/v1/subscriptions/{id}", HandleGetSubscription(cp))
 		authed.Handle("PATCH /api/v1/subscriptions/{id}", HandleUpdateSubscription(cp))
 		authed.Handle("DELETE /api/v1/subscriptions/{id}", HandleDeleteSubscription(cp))

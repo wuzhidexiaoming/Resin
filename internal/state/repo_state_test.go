@@ -930,12 +930,17 @@ func TestMigrateStateDB_V12BackfillsPlatformProxyTokensAndPreservesExisting(t *t
 	if err := MigrateStateDB(db); err != nil {
 		t.Fatalf("initial MigrateStateDB: %v", err)
 	}
-	down, err := migrationsFS.ReadFile("migrations/state/000012_platforms_add_proxy_token.down.sql")
-	if err != nil {
-		t.Fatalf("read v12 down migration: %v", err)
-	}
-	if _, err := db.Exec(string(down)); err != nil {
-		t.Fatalf("rollback v12: %v", err)
+	for _, name := range []string{
+		"000013_subscriptions_add_node_filters.down.sql",
+		"000012_platforms_add_proxy_token.down.sql",
+	} {
+		down, err := migrationsFS.ReadFile("migrations/state/" + name)
+		if err != nil {
+			t.Fatalf("read down migration %s: %v", name, err)
+		}
+		if _, err := db.Exec(string(down)); err != nil {
+			t.Fatalf("rollback %s: %v", name, err)
+		}
 	}
 	if _, err := db.Exec(`UPDATE schema_migrations SET version = 11`); err != nil {
 		t.Fatalf("set schema_migrations=11: %v", err)

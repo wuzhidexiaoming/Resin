@@ -46,6 +46,13 @@ func internal(msg string, err error) *ServiceError {
 	return &ServiceError{Code: "INTERNAL", Message: msg, Err: err}
 }
 
+func upstreamError(msg string, err error) *ServiceError {
+	if err != nil {
+		return &ServiceError{Code: "UPSTREAM_ERROR", Message: msg + ": " + err.Error(), Err: err}
+	}
+	return &ServiceError{Code: "UPSTREAM_ERROR", Message: msg}
+}
+
 // --- ControlPlaneService ---
 
 // ControlPlaneService provides all control plane operations.
@@ -64,9 +71,18 @@ type ControlPlaneService struct {
 	EnvCfg          *config.EnvConfig
 	EndpointRuntime EndpointRuntime
 
-	configMu      sync.Mutex
-	configVersion int
-	endpointMu    sync.RWMutex
+	configMu            sync.Mutex
+	configVersion       int
+	endpointMu          sync.RWMutex
+	subPreviewCacheOnce sync.Once
+	subPreviewCache     *subscriptionPreviewCache
+}
+
+func (s *ControlPlaneService) getSubPreviewCache() *subscriptionPreviewCache {
+	s.subPreviewCacheOnce.Do(func() {
+		s.subPreviewCache = newSubscriptionPreviewCache()
+	})
+	return s.subPreviewCache
 }
 
 // ------------------------------------------------------------------
@@ -113,6 +129,8 @@ var subscriptionPatchAllowedFields = map[string]bool{
 	"name":                       true,
 	"url":                        true,
 	"content":                    true,
+	"node_include_regexes":       true,
+	"node_exclude_regexes":       true,
 	"update_interval":            true,
 	"enabled":                    true,
 	"ephemeral":                  true,

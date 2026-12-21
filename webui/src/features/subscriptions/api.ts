@@ -3,6 +3,8 @@ import type {
   PageResponse,
   Subscription,
   SubscriptionCreateInput,
+  SubscriptionFilterPreviewRequest,
+  SubscriptionFilterPreviewResponse,
   SubscriptionUpdateInput,
 } from "./types";
 
@@ -11,6 +13,8 @@ const basePath = "/api/v1/subscriptions";
 type ApiSubscription = Omit<Subscription, "last_checked" | "last_updated" | "last_error"> & {
   source_type?: "remote" | "local";
   content?: string;
+  node_include_regexes?: string[];
+  node_exclude_regexes?: string[];
   last_checked?: string | null;
   last_updated?: string | null;
   last_error?: string | null;
@@ -21,6 +25,8 @@ function normalizeSubscription(raw: ApiSubscription): Subscription {
     ...raw,
     source_type: raw.source_type ?? "remote",
     content: raw.content ?? "",
+    node_include_regexes: raw.node_include_regexes ?? [],
+    node_exclude_regexes: raw.node_exclude_regexes ?? [],
     default_routing_disabled: raw.default_routing_disabled === true,
     last_checked: raw.last_checked || "",
     last_updated: raw.last_updated || "",
@@ -95,4 +101,13 @@ export async function cleanupSubscriptionCircuitOpenNodes(id: string): Promise<n
     method: "POST",
   });
   return data.cleaned_count;
+}
+
+export async function previewSubscriptionFilter(
+  input: SubscriptionFilterPreviewRequest,
+): Promise<SubscriptionFilterPreviewResponse> {
+  return apiRequest<SubscriptionFilterPreviewResponse>(`${basePath}/preview-filter`, {
+    method: "POST",
+    body: input,
+  });
 }

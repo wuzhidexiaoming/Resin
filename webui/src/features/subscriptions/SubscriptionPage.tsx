@@ -22,6 +22,7 @@ import { useI18n } from "../../i18n";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { readPageSize, savePageSize } from "../../lib/page-size";
 import { formatDateTime, formatGoDuration, formatRelativeTime } from "../../lib/time";
+import { parseLinesToList } from "../platforms/formParsers";
 import {
   cleanupSubscriptionCircuitOpenNodes,
   createSubscription,
@@ -30,6 +31,7 @@ import {
   refreshSubscription,
   updateSubscription,
 } from "./api";
+import { SubscriptionFilterPreview } from "./SubscriptionFilterPreview";
 import type { PageResponse, Subscription } from "./types";
 
 type EnabledFilter = "all" | "enabled" | "disabled";
@@ -55,6 +57,8 @@ const subscriptionCreateSchema = z.object({
   source_type: z.enum(["remote", "local"]),
   url: z.string(),
   content: z.string(),
+  node_include_regexes_text: z.string(),
+  node_exclude_regexes_text: z.string(),
   update_interval: z.string().trim().min(1, "更新间隔不能为空"),
   ephemeral_node_evict_delay: z.string().trim().min(1, "临时节点驱逐延迟不能为空"),
   enabled: z.boolean(),
@@ -94,6 +98,7 @@ const SUBSCRIPTION_EPHEMERAL_HINT = "临时订阅的非健康节点会在一段�
 const SUBSCRIPTION_INCREMENTAL_HINT = "开启后刷新时保留当前仍存活的旧节点，仅清理失效旧节点，并合并新订阅内容；关闭后仅保留刷新后的订阅内容。";
 const SUBSCRIPTION_CHAIN_HINT = "线路节点负责中转，落地节点负责最终出口。节点属于多个订阅时，线路节点设置优先。";
 const SUBSCRIPTION_CHAIN_CHANGE_HINT = "修改链式代理角色可能中断已有连接。";
+const SUBSCRIPTION_NODE_FILTER_HINT = "匹配节点原始名称（不含订阅名前缀），每行一条 Go 正则；先筛保留，再做排除，支持 (?i) 忽略大小写。";
 
 function extractHostname(url: string): string {
   try {
@@ -159,6 +164,8 @@ function subscriptionToEditForm(subscription: Subscription): SubscriptionEditFor
     source_type: subscription.source_type,
     url: subscription.url,
     content: subscription.content ?? "",
+    node_include_regexes_text: (subscription.node_include_regexes ?? []).join("\n"),
+    node_exclude_regexes_text: (subscription.node_exclude_regexes ?? []).join("\n"),
     update_interval: subscription.update_interval,
     ephemeral_node_evict_delay: subscription.ephemeral_node_evict_delay,
     enabled: subscription.enabled,
@@ -254,6 +261,8 @@ export function SubscriptionPage() {
       source_type: "remote",
       url: "",
       content: "",
+      node_include_regexes_text: "",
+      node_exclude_regexes_text: "",
       update_interval: "12h",
       ephemeral_node_evict_delay: "72h",
       enabled: true,
@@ -266,6 +275,9 @@ export function SubscriptionPage() {
 
   const createEphemeral = createForm.watch("ephemeral");
   const createSourceType = createForm.watch("source_type");
+  const createUrl = createForm.watch("url");
+  const createIncludeRegexesText = createForm.watch("node_include_regexes_text");
+  const createExcludeRegexesText = createForm.watch("node_exclude_regexes_text");
 
   const editForm = useForm<SubscriptionEditForm>({
     resolver: zodResolver(subscriptionEditSchema),
@@ -274,6 +286,8 @@ export function SubscriptionPage() {
       source_type: "remote",
       url: "",
       content: "",
+      node_include_regexes_text: "",
+      node_exclude_regexes_text: "",
       update_interval: "12h",
       ephemeral_node_evict_delay: "72h",
       enabled: true,
@@ -286,6 +300,9 @@ export function SubscriptionPage() {
 
   const editEphemeral = editForm.watch("ephemeral");
   const editSourceType = editForm.watch("source_type");
+  const editUrl = editForm.watch("url");
+  const editIncludeRegexesText = editForm.watch("node_include_regexes_text");
+  const editExcludeRegexesText = editForm.watch("node_exclude_regexes_text");
 
   useEffect(() => {
     if (!selectedSubscription) {
@@ -329,6 +346,8 @@ export function SubscriptionPage() {
         source_type: "remote",
         url: "",
         content: "",
+        node_include_regexes_text: "",
+        node_exclude_regexes_text: "",
         update_interval: LOCAL_SOURCE_UPDATE_INTERVAL,
         ephemeral_node_evict_delay: "72h",
         enabled: true,
@@ -361,7 +380,11 @@ export function SubscriptionPage() {
         chain_proxy: formData.chain_mode === "landing",
         chain_relay: formData.chain_mode === "relay",
         ...(formData.source_type === "remote"
-          ? { url: formData.url.trim() }
+          ? {
+            url: formData.url.trim(),
+            node_include_regexes: parseLinesToList(formData.node_include_regexes_text),
+            node_exclude_regexes: parseLinesToList(formData.node_exclude_regexes_text),
+          }
           : { content: formData.content }),
       };
       return updateSubscription(selectedSubscription.id, payload);
@@ -515,7 +538,11 @@ export function SubscriptionPage() {
       chain_proxy: values.chain_mode === "landing",
       chain_relay: values.chain_mode === "relay",
       ...(values.source_type === "remote"
-        ? { url: values.url.trim() }
+        ? {
+          url: values.url.trim(),
+          node_include_regexes: parseLinesToList(values.node_include_regexes_text),
+          node_exclude_regexes: parseLinesToList(values.node_exclude_regexes_text),
+        }
         : { content: values.content }),
     };
     await createMutation.mutateAsync(payload);
@@ -953,15 +980,67 @@ export function SubscriptionPage() {
                   </div>
 
                   {editSourceType === "remote" ? (
-                    <div className="field-group field-span-2">
-                      <label className="field-label" htmlFor="edit-sub-url">
-                        {t("订阅链接")}
-                      </label>
-                      <Input id="edit-sub-url" invalid={Boolean(editForm.formState.errors.url)} {...editForm.register("url")} />
-                      {editForm.formState.errors.url?.message ? (
-                        <p className="field-error">{t(editForm.formState.errors.url.message)}</p>
-                      ) : null}
-                    </div>
+                    <>
+                      <div className="field-group field-span-2">
+                        <label className="field-label" htmlFor="edit-sub-url">
+                          {t("订阅链接")}
+                        </label>
+                        <Input id="edit-sub-url" invalid={Boolean(editForm.formState.errors.url)} {...editForm.register("url")} />
+                        {editForm.formState.errors.url?.message ? (
+                          <p className="field-error">{t(editForm.formState.errors.url.message)}</p>
+                        ) : null}
+                      </div>
+
+                      <div className="subscription-filter-section field-span-2">
+                        <div className="subscription-filter-head">
+                          <span className="field-label field-label-with-info">
+                            <span>{t("节点名称正则过滤")}</span>
+                            <span
+                              className="subscription-info-icon"
+                              title={t(SUBSCRIPTION_NODE_FILTER_HINT)}
+                              aria-label={t(SUBSCRIPTION_NODE_FILTER_HINT)}
+                              tabIndex={0}
+                            >
+                              <Info size={13} />
+                            </span>
+                          </span>
+                          <p className="subscription-filter-hint">{t(SUBSCRIPTION_NODE_FILTER_HINT)}</p>
+                        </div>
+
+                        <div className="subscription-filter-grid">
+                          <div className="field-group">
+                            <label className="field-label" htmlFor="edit-sub-exclude-regexes">
+                              {t("排除正则（命中即过滤）")}
+                            </label>
+                            <Textarea
+                              id="edit-sub-exclude-regexes"
+                              rows={4}
+                              placeholder={t("每行一条正则，例如：\n剩余流量\n套餐到期|过期\n官网|通知")}
+                              {...editForm.register("node_exclude_regexes_text")}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label" htmlFor="edit-sub-include-regexes">
+                              {t("保留正则（可选，仅保留命中节点）")}
+                            </label>
+                            <Textarea
+                              id="edit-sub-include-regexes"
+                              rows={4}
+                              placeholder={t("留空保留全部；每行一条，例如：\n香港|HK\n日本|JP")}
+                              {...editForm.register("node_include_regexes_text")}
+                            />
+                          </div>
+                        </div>
+
+                        <SubscriptionFilterPreview
+                          key={drawerVisible ? `edit-${selectedSubscription.id}` : "edit-closed"}
+                          url={editUrl}
+                          includeRegexesText={editIncludeRegexesText}
+                          excludeRegexesText={editExcludeRegexesText}
+                          idPrefix="edit-sub"
+                        />
+                      </div>
+                    </>
                   ) : (
                     <div className="field-group field-span-2">
                       <label className="field-label" htmlFor="edit-sub-content">
@@ -1215,19 +1294,71 @@ export function SubscriptionPage() {
               </div>
 
               {createSourceType === "remote" ? (
-                <div className="field-group field-span-2">
-                  <label className="field-label" htmlFor="create-sub-url">
-                    {t("订阅链接")}
-                  </label>
-                  <Input
-                    id="create-sub-url"
-                    invalid={Boolean(createForm.formState.errors.url)}
-                    {...createForm.register("url")}
-                  />
-                  {createForm.formState.errors.url?.message ? (
-                    <p className="field-error">{t(createForm.formState.errors.url.message)}</p>
-                  ) : null}
-                </div>
+                <>
+                  <div className="field-group field-span-2">
+                    <label className="field-label" htmlFor="create-sub-url">
+                      {t("订阅链接")}
+                    </label>
+                    <Input
+                      id="create-sub-url"
+                      invalid={Boolean(createForm.formState.errors.url)}
+                      {...createForm.register("url")}
+                    />
+                    {createForm.formState.errors.url?.message ? (
+                      <p className="field-error">{t(createForm.formState.errors.url.message)}</p>
+                    ) : null}
+                  </div>
+
+                  <div className="subscription-filter-section field-span-2">
+                    <div className="subscription-filter-head">
+                      <span className="field-label field-label-with-info">
+                        <span>{t("节点名称正则过滤")}</span>
+                        <span
+                          className="subscription-info-icon"
+                          title={t(SUBSCRIPTION_NODE_FILTER_HINT)}
+                          aria-label={t(SUBSCRIPTION_NODE_FILTER_HINT)}
+                          tabIndex={0}
+                        >
+                          <Info size={13} />
+                        </span>
+                      </span>
+                      <p className="subscription-filter-hint">{t(SUBSCRIPTION_NODE_FILTER_HINT)}</p>
+                    </div>
+
+                    <div className="subscription-filter-grid">
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="create-sub-exclude-regexes">
+                          {t("排除正则（命中即过滤）")}
+                        </label>
+                        <Textarea
+                          id="create-sub-exclude-regexes"
+                          rows={4}
+                          placeholder={t("每行一条正则，例如：\n剩余流量\n套餐到期|过期\n官网|通知")}
+                          {...createForm.register("node_exclude_regexes_text")}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="create-sub-include-regexes">
+                          {t("保留正则（可选，仅保留命中节点）")}
+                        </label>
+                        <Textarea
+                          id="create-sub-include-regexes"
+                          rows={4}
+                          placeholder={t("留空保留全部；每行一条，例如：\n香港|HK\n日本|JP")}
+                          {...createForm.register("node_include_regexes_text")}
+                        />
+                      </div>
+                    </div>
+
+                    <SubscriptionFilterPreview
+                      key={createModalOpen ? "create-open" : "create-closed"}
+                      url={createUrl}
+                      includeRegexesText={createIncludeRegexesText}
+                      excludeRegexesText={createExcludeRegexesText}
+                      idPrefix="create-sub"
+                    />
+                  </div>
+                </>
               ) : (
                 <div className="field-group field-span-2">
                   <label className="field-label" htmlFor="create-sub-content">

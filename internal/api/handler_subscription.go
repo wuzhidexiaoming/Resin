@@ -177,3 +177,20 @@ func HandleCleanupSubscriptionCircuitOpenNodes(cp *service.ControlPlaneService) 
 		WriteJSON(w, http.StatusOK, map[string]int{"cleaned_count": cleanedCount})
 	}
 }
+
+// HandlePreviewSubscriptionFilter returns a handler for POST /api/v1/subscriptions/preview-filter.
+func HandlePreviewSubscriptionFilter(cp *service.ControlPlaneService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req service.PreviewSubscriptionFilterRequest
+		if err := DecodeBody(r, &req); err != nil {
+			writeDecodeBodyError(w, err)
+			return
+		}
+		resp, err := cp.PreviewSubscriptionFilter(r.Context(), req)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, resp)
+	}
+}

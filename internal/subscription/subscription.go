@@ -2,6 +2,7 @@
 package subscription
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -120,6 +121,10 @@ type Subscription struct {
 	url        string
 	sourceType string
 	content    string
+	// nodeIncludeRegexes and nodeExcludeRegexes apply only to remote subscriptions.
+	nodeIncludeRegexes []string
+	nodeExcludeRegexes []string
+	nodeFilter         *NodeFilter
 	// updateIntervalNs is the configured subscription refresh interval.
 	updateIntervalNs       int64
 	name                   string
@@ -233,6 +238,63 @@ func (s *Subscription) Content() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.content
+}
+
+// FetchSnapshot captures refresh-input config fields consistently under lock.
+type FetchSnapshot struct {
+	URL           string
+	SourceType    string
+	Content       string
+	NodeFilter    *NodeFilter
+	ConfigVersion int64
+}
+
+// FetchSnapshot returns a consistent snapshot of refresh inputs and config version.
+func (s *Subscription) FetchSnapshot() FetchSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return FetchSnapshot{
+		URL:           s.url,
+		SourceType:    normalizeSourceType(s.sourceType),
+		Content:       s.content,
+		NodeFilter:    s.nodeFilter,
+		ConfigVersion: s.configVersion.Load(),
+	}
+}
+
+// NodeIncludeRegexes returns a defensive copy of the include regex patterns.
+func (s *Subscription) NodeIncludeRegexes() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneNonNilStrings(s.nodeIncludeRegexes)
+}
+
+// NodeExcludeRegexes returns a defensive copy of the exclude regex patterns.
+func (s *Subscription) NodeExcludeRegexes() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneNonNilStrings(s.nodeExcludeRegexes)
+}
+
+// NodeFilter returns the immutable compiled node filter (may be nil).
+func (s *Subscription) NodeFilter() *NodeFilter {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.nodeFilter
+}
+
+// SetNodeFilters updates include/exclude regex patterns and compiled filter.
+// Bumps configVersion when the pattern lists change so in-flight refreshes are discarded.
+func (s *Subscription) SetNodeFilters(include, exclude []string, compiled *NodeFilter) {
+	s.mu.Lock()
+	changed := !slices.Equal(s.nodeIncludeRegexes, include) || !slices.Equal(s.nodeExcludeRegexes, exclude)
+	s.nodeIncludeRegexes = cloneNonNilStrings(include)
+	s.nodeExcludeRegexes = cloneNonNilStrings(exclude)
+	s.nodeFilter = compiled
+	if changed {
+		s.configVersion.Add(1)
+	}
+	s.mu.Unlock()
 }
 
 // ConfigVersion returns the scheduler input config version.
@@ -414,5 +476,14 @@ func cloneTags(tags []string) []string {
 	}
 	cp := make([]string, len(tags))
 	copy(cp, tags)
+	return cp
+}
+
+func cloneNonNilStrings(values []string) []string {
+	if len(values) == 0 {
+		return []string{}
+	}
+	cp := make([]string, len(values))
+	copy(cp, values)
 	return cp
 }

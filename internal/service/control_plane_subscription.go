@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,25 +24,27 @@ import (
 
 // SubscriptionResponse is the API response for a subscription.
 type SubscriptionResponse struct {
-	ID                      string `json:"id"`
-	Name                    string `json:"name"`
-	SourceType              string `json:"source_type"`
-	URL                     string `json:"url"`
-	Content                 string `json:"content"`
-	UpdateInterval          string `json:"update_interval"`
-	NodeCount               int    `json:"node_count"`
-	HealthyNodeCount        int    `json:"healthy_node_count"`
-	Ephemeral               bool   `json:"ephemeral"`
-	IncrementalAliveNodes   bool   `json:"incremental_alive_nodes"`
-	ChainProxy              bool   `json:"chain_proxy"`
-	ChainRelay              bool   `json:"chain_relay"`
-	EphemeralNodeEvictDelay string `json:"ephemeral_node_evict_delay"`
-	Enabled                 bool   `json:"enabled"`
-	DefaultRoutingDisabled  bool   `json:"default_routing_disabled"`
-	CreatedAt               string `json:"created_at"`
-	LastChecked             string `json:"last_checked,omitempty"`
-	LastUpdated             string `json:"last_updated,omitempty"`
-	LastError               string `json:"last_error,omitempty"`
+	ID                      string   `json:"id"`
+	Name                    string   `json:"name"`
+	SourceType              string   `json:"source_type"`
+	URL                     string   `json:"url"`
+	Content                 string   `json:"content"`
+	NodeIncludeRegexes      []string `json:"node_include_regexes"`
+	NodeExcludeRegexes      []string `json:"node_exclude_regexes"`
+	UpdateInterval          string   `json:"update_interval"`
+	NodeCount               int      `json:"node_count"`
+	HealthyNodeCount        int      `json:"healthy_node_count"`
+	Ephemeral               bool     `json:"ephemeral"`
+	IncrementalAliveNodes   bool     `json:"incremental_alive_nodes"`
+	ChainProxy              bool     `json:"chain_proxy"`
+	ChainRelay              bool     `json:"chain_relay"`
+	EphemeralNodeEvictDelay string   `json:"ephemeral_node_evict_delay"`
+	Enabled                 bool     `json:"enabled"`
+	DefaultRoutingDisabled  bool     `json:"default_routing_disabled"`
+	CreatedAt               string   `json:"created_at"`
+	LastChecked             string   `json:"last_checked,omitempty"`
+	LastUpdated             string   `json:"last_updated,omitempty"`
+	LastError               string   `json:"last_error,omitempty"`
 }
 
 func (s *ControlPlaneService) subToResponse(sub *subscription.Subscription) SubscriptionResponse {
@@ -73,6 +77,8 @@ func (s *ControlPlaneService) subToResponse(sub *subscription.Subscription) Subs
 		SourceType:              sub.SourceType(),
 		URL:                     sub.URL(),
 		Content:                 sub.Content(),
+		NodeIncludeRegexes:      sub.NodeIncludeRegexes(),
+		NodeExcludeRegexes:      sub.NodeExcludeRegexes(),
 		UpdateInterval:          time.Duration(sub.UpdateIntervalNs()).String(),
 		NodeCount:               nodeCount,
 		HealthyNodeCount:        healthyNodeCount,
@@ -123,18 +129,20 @@ func (s *ControlPlaneService) GetSubscription(id string) (*SubscriptionResponse,
 
 // CreateSubscriptionRequest holds create subscription parameters.
 type CreateSubscriptionRequest struct {
-	Name                    *string `json:"name"`
-	SourceType              *string `json:"source_type"`
-	URL                     *string `json:"url"`
-	Content                 *string `json:"content"`
-	UpdateInterval          *string `json:"update_interval"`
-	Enabled                 *bool   `json:"enabled"`
-	DefaultRoutingDisabled  *bool   `json:"default_routing_disabled"`
-	Ephemeral               *bool   `json:"ephemeral"`
-	IncrementalAliveNodes   *bool   `json:"incremental_alive_nodes"`
-	ChainProxy              *bool   `json:"chain_proxy"`
-	ChainRelay              *bool   `json:"chain_relay"`
-	EphemeralNodeEvictDelay *string `json:"ephemeral_node_evict_delay"`
+	Name                    *string  `json:"name"`
+	SourceType              *string  `json:"source_type"`
+	URL                     *string  `json:"url"`
+	Content                 *string  `json:"content"`
+	NodeIncludeRegexes      []string `json:"node_include_regexes"`
+	NodeExcludeRegexes      []string `json:"node_exclude_regexes"`
+	UpdateInterval          *string  `json:"update_interval"`
+	Enabled                 *bool    `json:"enabled"`
+	DefaultRoutingDisabled  *bool    `json:"default_routing_disabled"`
+	Ephemeral               *bool    `json:"ephemeral"`
+	IncrementalAliveNodes   *bool    `json:"incremental_alive_nodes"`
+	ChainProxy              *bool    `json:"chain_proxy"`
+	ChainRelay              *bool    `json:"chain_relay"`
+	EphemeralNodeEvictDelay *string  `json:"ephemeral_node_evict_delay"`
 }
 
 const minSubscriptionUpdateInterval = 30 * time.Second
@@ -167,6 +175,9 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 
 	subURL := ""
 	content := ""
+	includeRegexes := []string{}
+	excludeRegexes := []string{}
+	var compiledFilter *subscription.NodeFilter
 	switch sourceType {
 	case subscription.SourceTypeRemote:
 		if req.URL == nil || strings.TrimSpace(*req.URL) == "" {
@@ -179,6 +190,17 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 		if req.Content != nil && strings.TrimSpace(*req.Content) != "" {
 			return nil, invalidArg("content is not allowed for remote subscription")
 		}
+		if len(req.NodeIncludeRegexes) > 0 {
+			includeRegexes = append([]string(nil), req.NodeIncludeRegexes...)
+		}
+		if len(req.NodeExcludeRegexes) > 0 {
+			excludeRegexes = append([]string(nil), req.NodeExcludeRegexes...)
+		}
+		var err error
+		compiledFilter, err = subscription.CompileNodeFilter(includeRegexes, excludeRegexes)
+		if err != nil {
+			return nil, invalidArg(err.Error())
+		}
 	case subscription.SourceTypeLocal:
 		if req.Content == nil || strings.TrimSpace(*req.Content) == "" {
 			return nil, invalidArg("content is required for local subscription")
@@ -186,6 +208,12 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 		content = *req.Content
 		if req.URL != nil && strings.TrimSpace(*req.URL) != "" {
 			return nil, invalidArg("url is not allowed for local subscription")
+		}
+		if len(req.NodeIncludeRegexes) > 0 {
+			return nil, invalidArg("node_include_regexes is only supported for remote subscriptions")
+		}
+		if len(req.NodeExcludeRegexes) > 0 {
+			return nil, invalidArg("node_exclude_regexes is only supported for remote subscriptions")
 		}
 	default:
 		return nil, invalidArg("source_type: must be remote or local")
@@ -250,6 +278,8 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 		SourceType:                sourceType,
 		URL:                       subURL,
 		Content:                   content,
+		NodeIncludeRegexes:        includeRegexes,
+		NodeExcludeRegexes:        excludeRegexes,
 		UpdateIntervalNs:          int64(updateInterval),
 		Enabled:                   enabled,
 		DefaultRoutingDisabled:    defaultRoutingDisabled,
@@ -269,6 +299,7 @@ func (s *ControlPlaneService) CreateSubscription(req CreateSubscriptionRequest) 
 	sub.SetFetchConfig(subURL, int64(updateInterval))
 	sub.SetSourceType(sourceType)
 	sub.SetContent(content)
+	sub.SetNodeFilters(includeRegexes, excludeRegexes, compiledFilter)
 	sub.SetIncrementalAliveNodes(incrementalAliveNodes)
 	sub.SetDefaultRoutingDisabled(defaultRoutingDisabled)
 	sub.SetChainConfig(chainProxy, chainRelay)
@@ -350,6 +381,7 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 	enabledChanged := false
 	urlChanged := false
 	contentChanged := false
+	filtersChanged := false
 	sourceType := sub.SourceType()
 
 	newName := sub.Name()
@@ -392,6 +424,34 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 		if newContent != sub.Content() {
 			contentChanged = true
 		}
+	}
+
+	oldIncludeRegexes := sub.NodeIncludeRegexes()
+	oldExcludeRegexes := sub.NodeExcludeRegexes()
+	newIncludeRegexes := oldIncludeRegexes
+	newExcludeRegexes := oldExcludeRegexes
+	if inc, ok, err := patch.optionalStringSlice("node_include_regexes"); err != nil {
+		return nil, err
+	} else if ok {
+		if sourceType != subscription.SourceTypeRemote {
+			return nil, invalidArg("node_include_regexes: field is only supported for remote subscriptions")
+		}
+		newIncludeRegexes = inc
+	}
+	if exc, ok, err := patch.optionalStringSlice("node_exclude_regexes"); err != nil {
+		return nil, err
+	} else if ok {
+		if sourceType != subscription.SourceTypeRemote {
+			return nil, invalidArg("node_exclude_regexes: field is only supported for remote subscriptions")
+		}
+		newExcludeRegexes = exc
+	}
+	compiledFilter, filterErr := subscription.CompileNodeFilter(newIncludeRegexes, newExcludeRegexes)
+	if filterErr != nil {
+		return nil, invalidArg(filterErr.Error())
+	}
+	if !slices.Equal(oldIncludeRegexes, newIncludeRegexes) || !slices.Equal(oldExcludeRegexes, newExcludeRegexes) {
+		filtersChanged = true
 	}
 
 	newInterval := sub.UpdateIntervalNs()
@@ -468,6 +528,8 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 		SourceType:                sourceType,
 		URL:                       newURL,
 		Content:                   newContent,
+		NodeIncludeRegexes:        newIncludeRegexes,
+		NodeExcludeRegexes:        newExcludeRegexes,
 		UpdateIntervalNs:          newInterval,
 		Enabled:                   newEnabled,
 		DefaultRoutingDisabled:    newDefaultRoutingDisabled,
@@ -494,6 +556,7 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 	// Apply side-effects via scheduler.
 	sub.SetFetchConfig(newURL, newInterval)
 	sub.SetContent(newContent)
+	sub.SetNodeFilters(newIncludeRegexes, newExcludeRegexes, compiledFilter)
 	sub.SetEphemeral(newEphemeral)
 	sub.SetIncrementalAliveNodes(newIncrementalAliveNodes)
 	sub.SetChainConfig(newChainProxy, newChainRelay)
@@ -505,7 +568,7 @@ func (s *ControlPlaneService) updateSubscriptionLocked(sub *subscription.Subscri
 
 	effects.chainChanged = oldChainProxy != newChainProxy || oldChainRelay != newChainRelay
 	effects.viewsChanged = nameChanged || enabledChanged || oldDefaultRoutingDisabled != newDefaultRoutingDisabled
-	effects.refresh = urlChanged || contentChanged
+	effects.refresh = urlChanged || contentChanged || filtersChanged
 
 	r := s.subToResponse(sub)
 	return &r, nil
@@ -627,4 +690,146 @@ func shouldCleanupSubscriptionNode(entry *node.NodeEntry) bool {
 		return false
 	}
 	return entry.IsCircuitOpen() || (!entry.HasOutbound() && entry.GetLastError() != "")
+}
+
+// PreviewSubscriptionFilterRequest holds parameters for on-demand remote subscription filter preview.
+type PreviewSubscriptionFilterRequest struct {
+	URL                string   `json:"url"`
+	NodeIncludeRegexes []string `json:"node_include_regexes"`
+	NodeExcludeRegexes []string `json:"node_exclude_regexes"`
+	ForceRefresh       bool     `json:"force_refresh"`
+}
+
+// PreviewSubscriptionNode describes a node retained by preview filtering.
+type PreviewSubscriptionNode struct {
+	Tag      string `json:"tag"`
+	Type     string `json:"type"`
+	NodeHash string `json:"node_hash"`
+}
+
+// PreviewSubscriptionFilteredNode describes a node filtered out during preview.
+type PreviewSubscriptionFilteredNode struct {
+	Tag         string `json:"tag"`
+	Type        string `json:"type"`
+	NodeHash    string `json:"node_hash"`
+	Reason      string `json:"reason"`
+	MatchedRule string `json:"matched_rule,omitempty"`
+}
+
+// PreviewSubscriptionFilterResponse returns full counts and capped detail lists for filter preview.
+type PreviewSubscriptionFilterResponse struct {
+	TotalCount        int                               `json:"total_count"`
+	KeptCount         int                               `json:"kept_count"`
+	FilteredCount     int                               `json:"filtered_count"`
+	UniqueKeptCount   int                               `json:"unique_kept_count"`
+	FromCache         bool                              `json:"from_cache"`
+	FetchedAt         string                            `json:"fetched_at"`
+	KeptNodes         []PreviewSubscriptionNode         `json:"kept_nodes"`
+	FilteredNodes     []PreviewSubscriptionFilteredNode `json:"filtered_nodes"`
+	KeptTruncated     bool                              `json:"kept_truncated"`
+	FilteredTruncated bool                              `json:"filtered_truncated"`
+}
+
+// PreviewSubscriptionFilter fetches (or reads from short-lived cache) a remote subscription
+// and evaluates include/exclude regex filters without persisting or mutating the node pool.
+func (s *ControlPlaneService) PreviewSubscriptionFilter(
+	ctx context.Context,
+	req PreviewSubscriptionFilterRequest,
+) (*PreviewSubscriptionFilterResponse, error) {
+	subURL := strings.TrimSpace(req.URL)
+	if subURL == "" {
+		return nil, invalidArg("url is required")
+	}
+	if _, verr := parseHTTPAbsoluteURL("url", subURL); verr != nil {
+		return nil, verr
+	}
+	compiled, err := subscription.CompileNodeFilter(req.NodeIncludeRegexes, req.NodeExcludeRegexes)
+	if err != nil {
+		return nil, invalidArg(err.Error())
+	}
+	if s.Scheduler == nil {
+		return nil, internal("subscription scheduler unavailable", nil)
+	}
+
+	now := time.Now().UTC()
+	cache := s.getSubPreviewCache()
+	var (
+		nodesMeta []subscriptionPreviewNodeMeta
+		fetchedAt time.Time
+		fromCache bool
+	)
+	if !req.ForceRefresh {
+		nodesMeta, fetchedAt, fromCache = cache.Get(subURL, now)
+	}
+	if !fromCache {
+		body, fetchErr := s.Scheduler.Fetch(ctx, subURL)
+		if fetchErr != nil {
+			return nil, upstreamError("fetch subscription", fetchErr)
+		}
+		parsed, parseErr := subscription.ParseGeneralSubscription(body)
+		if parseErr != nil {
+			return nil, upstreamError("parse subscription", parseErr)
+		}
+		nodesMeta = make([]subscriptionPreviewNodeMeta, len(parsed))
+		for i, p := range parsed {
+			nodesMeta[i] = subscriptionPreviewNodeMeta{
+				Tag:  p.Tag,
+				Type: subscription.ExtractOutboundType(p.RawOptions),
+				Hash: node.HashFromRawOptions(p.RawOptions).Hex(),
+			}
+		}
+		fetchedAt = time.Now().UTC()
+		cache.Set(subURL, nodesMeta, fetchedAt)
+	}
+
+	keptNodes := make([]PreviewSubscriptionNode, 0)
+	filteredNodes := make([]PreviewSubscriptionFilteredNode, 0)
+	uniqueKeptHashes := make(map[string]struct{})
+	keptCount := 0
+	filteredCount := 0
+	keptTruncated := false
+	filteredTruncated := false
+
+	for _, meta := range nodesMeta {
+		decision := compiled.EvaluateTag(meta.Tag)
+		if decision.Kept {
+			keptCount++
+			uniqueKeptHashes[meta.Hash] = struct{}{}
+			if len(keptNodes) < subscriptionPreviewMaxItemsPerList {
+				keptNodes = append(keptNodes, PreviewSubscriptionNode{
+					Tag:      meta.Tag,
+					Type:     meta.Type,
+					NodeHash: meta.Hash,
+				})
+			} else {
+				keptTruncated = true
+			}
+		} else {
+			filteredCount++
+			if len(filteredNodes) < subscriptionPreviewMaxItemsPerList {
+				filteredNodes = append(filteredNodes, PreviewSubscriptionFilteredNode{
+					Tag:         meta.Tag,
+					Type:        meta.Type,
+					NodeHash:    meta.Hash,
+					Reason:      decision.Reason,
+					MatchedRule: decision.MatchedRule,
+				})
+			} else {
+				filteredTruncated = true
+			}
+		}
+	}
+
+	return &PreviewSubscriptionFilterResponse{
+		TotalCount:        len(nodesMeta),
+		KeptCount:         keptCount,
+		FilteredCount:     filteredCount,
+		UniqueKeptCount:   len(uniqueKeptHashes),
+		FromCache:         fromCache,
+		FetchedAt:         fetchedAt.UTC().Format(time.RFC3339),
+		KeptNodes:         keptNodes,
+		FilteredNodes:     filteredNodes,
+		KeptTruncated:     keptTruncated,
+		FilteredTruncated: filteredTruncated,
+	}, nil
 }

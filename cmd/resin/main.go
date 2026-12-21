@@ -371,10 +371,15 @@ func bootstrapTopology(
 		return fmt.Errorf("load subscriptions: %w", err)
 	}
 	for _, ms := range dbSubs {
+		compiledFilter, err := subscription.CompileNodeFilter(ms.NodeIncludeRegexes, ms.NodeExcludeRegexes)
+		if err != nil {
+			return fmt.Errorf("compile subscription %s node filters: %w", ms.ID, err)
+		}
 		sub := subscription.NewSubscription(ms.ID, ms.Name, ms.URL, ms.Enabled, ms.Ephemeral)
 		sub.SetFetchConfig(ms.URL, ms.UpdateIntervalNs)
 		sub.SetSourceType(ms.SourceType)
 		sub.SetContent(ms.Content)
+		sub.SetNodeFilters(ms.NodeIncludeRegexes, ms.NodeExcludeRegexes, compiledFilter)
 		sub.SetIncrementalAliveNodes(ms.IncrementalAliveNodes)
 		sub.SetDefaultRoutingDisabled(ms.DefaultRoutingDisabled)
 		sub.SetChainConfig(ms.ChainProxy, ms.ChainRelay)
