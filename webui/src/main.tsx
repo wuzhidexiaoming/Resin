@@ -11,7 +11,10 @@ import { BrowserRouter } from "react-router-dom";
 import { AppProviders } from "./app/providers";
 import { AppRoutes } from "./app/routes";
 import "./i18n";
+import { installMobileZoomLock } from "./lib/mobile-zoom-lock";
 import "./styles/theme.css";
+
+installMobileZoomLock();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
