@@ -128,6 +128,13 @@ export async function getNode(hash: string): Promise<NodeSummary> {
   return normalizeNode(data);
 }
 
+export async function deleteNode(hash: string, signal?: AbortSignal): Promise<void> {
+  await apiRequest<void>(`${basePath}/${encodeURIComponent(hash)}`, {
+    method: "DELETE",
+    signal,
+  });
+}
+
 export async function probeEgress(hash: string): Promise<EgressProbeResult> {
   return apiRequest<EgressProbeResult>(`${basePath}/${hash}/actions/probe-egress`, {
     method: "POST",

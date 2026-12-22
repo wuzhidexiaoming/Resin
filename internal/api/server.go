@@ -119,6 +119,7 @@ func NewServerWithAddress(
 		// Nodes.
 		authed.Handle("GET /api/v1/nodes", HandleListNodes(cp))
 		authed.Handle("GET /api/v1/nodes/{hash}", HandleGetNode(cp))
+		authed.Handle("DELETE /api/v1/nodes/{hash}", HandleDeleteNode(cp))
 		authed.Handle("POST /api/v1/nodes/{hash}/actions/probe-egress", HandleProbeEgress(cp))
 		authed.Handle("POST /api/v1/nodes/{hash}/actions/probe-latency", HandleProbeLatency(cp))
 		authed.Handle("POST /api/v1/nodes/{hash}/actions/probe-ip-quality", HandleProbeIPQuality(cp))

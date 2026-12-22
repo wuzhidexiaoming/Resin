@@ -1,17 +1,22 @@
 package service
 
 import (
+	"encoding/json"
+	"errors"
 	"net/netip"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Resinat/Resin/internal/config"
 	"github.com/Resinat/Resin/internal/geoip"
+	"github.com/Resinat/Resin/internal/model"
 	"github.com/Resinat/Resin/internal/netutil"
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/platform"
 	"github.com/Resinat/Resin/internal/probe"
+	"github.com/Resinat/Resin/internal/state"
 	"github.com/Resinat/Resin/internal/subscription"
 	"github.com/Resinat/Resin/internal/testutil"
 	"github.com/Resinat/Resin/internal/topology"
@@ -522,5 +527,270 @@ func TestProbeEgress_ReturnsRegion(t *testing.T) {
 	}
 	if got.Region != "jp" {
 		t.Fatalf("region: got %q, want %q", got.Region, "jp")
+	}
+}
+
+func TestDeleteNode_RemovesFromPoolPlatformsAndMarksEvictedAcrossSubscriptions(t *testing.T) {
+	subMgr := topology.NewSubscriptionManager()
+	pool := newNodeListTestPool(subMgr)
+
+	plat := platform.NewPlatform("plat-1", "plat", nil, nil)
+	pool.RegisterPlatform(plat)
+
+	subA := subscription.NewSubscription("sub-a", "sub-a", "https://example.com/a", true, false)
+	subB := subscription.NewSubscription("sub-b", "sub-b", "https://example.com/b", true, false)
+	subMgr.Register(subA)
+	subMgr.Register(subB)
+
+	singleHash := addRoutableNodeForSubscriptionWithTag(
+		t, pool, subA, []byte(`{"type":"ss","server":"1.1.1.1","port":443}`), "203.0.113.1", "single-a",
+	)
+	keepHash := addRoutableNodeForSubscriptionWithTag(
+		t, pool, subA, []byte(`{"type":"ss","server":"2.2.2.2","port":443}`), "203.0.113.2", "keep-a",
+	)
+	sharedRaw := []byte(`{"type":"ss","server":"3.3.3.3","port":443}`)
+	sharedHash := addRoutableNodeForSubscriptionWithTag(t, pool, subA, sharedRaw, "203.0.113.3", "shared-a")
+	pool.AddNodeFromSub(sharedHash, sharedRaw, subB.ID)
+	subB.ManagedNodes().StoreNode(sharedHash, subscription.ManagedNode{Tags: []string{"shared-b"}})
+	pool.NotifyNodeDirty(sharedHash)
+
+	cp := &ControlPlaneService{
+		Pool:   pool,
+		SubMgr: subMgr,
+	}
+
+	if err := cp.DeleteNode(singleHash.Hex()); err != nil {
+		t.Fatalf("DeleteNode(single): %v", err)
+	}
+	if _, ok := pool.GetEntry(singleHash); ok {
+		t.Fatal("single node should be removed from pool")
+	}
+	if plat.View().Contains(singleHash) {
+		t.Fatal("single node should be removed from platform view")
+	}
+	singleManaged, ok := subA.ManagedNodes().LoadNode(singleHash)
+	if !ok || !singleManaged.Evicted {
+		t.Fatalf("single node in subA should be retained with Evicted=true, got ok=%v managed=%+v", ok, singleManaged)
+	}
+	if _, ok := pool.GetEntry(keepHash); !ok {
+		t.Fatal("keep node should remain in pool")
+	}
+	if !plat.View().Contains(keepHash) {
+		t.Fatal("keep node should remain in platform view")
+	}
+
+	if err := cp.DeleteNode(sharedHash.Hex()); err != nil {
+		t.Fatalf("DeleteNode(shared): %v", err)
+	}
+	if _, ok := pool.GetEntry(sharedHash); ok {
+		t.Fatal("shared node should be removed from pool")
+	}
+	if plat.View().Contains(sharedHash) {
+		t.Fatal("shared node should be removed from platform view")
+	}
+	for _, sub := range []*subscription.Subscription{subA, subB} {
+		managed, ok := sub.ManagedNodes().LoadNode(sharedHash)
+		if !ok || !managed.Evicted {
+			t.Fatalf("shared node in %s should have Evicted=true, got ok=%v managed=%+v", sub.ID, ok, managed)
+		}
+	}
+
+	err := cp.DeleteNode(singleHash.Hex())
+	var svcErr *ServiceError
+	if !errors.As(err, &svcErr) || svcErr.Code != "NOT_FOUND" {
+		t.Fatalf("repeat DeleteNode error = %v, want NOT_FOUND", err)
+	}
+
+	err = cp.DeleteNode("not-hex")
+	if !errors.As(err, &svcErr) || svcErr.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("invalid DeleteNode error = %v, want INVALID_ARGUMENT", err)
+	}
+}
+
+func TestDeleteNode_RefreshDoesNotReAddEvictedNodeAndPersistsEvictedFlag(t *testing.T) {
+	root := t.TempDir()
+	engine, closer, err := state.PersistenceBootstrap(
+		filepath.Join(root, "state"),
+		filepath.Join(root, "cache"),
+	)
+	if err != nil {
+		t.Fatalf("PersistenceBootstrap: %v", err)
+	}
+	defer func() { _ = closer.Close() }()
+
+	subMgr := topology.NewSubscriptionManager()
+	pool := topology.NewGlobalNodePool(topology.PoolConfig{
+		SubLookup:              subMgr.Lookup,
+		GeoLookup:              func(netip.Addr) string { return "us" },
+		MaxLatencyTableEntries: 16,
+		MaxConsecutiveFailures: func() int { return 3 },
+		LatencyDecayWindow:     func() time.Duration { return 10 * time.Minute },
+		OnSubNodeChanged: func(subID string, hash node.Hash, added bool) {
+			if added {
+				engine.MarkSubscriptionNode(subID, hash.Hex())
+			} else {
+				engine.MarkSubscriptionNodeDelete(subID, hash.Hex())
+			}
+		},
+	})
+	pool.SetOnNodeAdded(func(hash node.Hash) {
+		engine.MarkNodeStatic(hash.Hex())
+	})
+	pool.SetOnNodeRemoved(func(hash node.Hash, _ *node.NodeEntry) {
+		engine.MarkNodeStaticDelete(hash.Hex())
+		engine.MarkNodeDynamicDelete(hash.Hex())
+	})
+
+	const subID = "sub-persist-delete"
+	now := time.Now().UnixNano()
+	if err := engine.UpsertSubscription(model.Subscription{
+		ID:                        subID,
+		Name:                      "persist-sub",
+		SourceType:                subscription.SourceTypeRemote,
+		URL:                       "https://example.com/sub",
+		UpdateIntervalNs:          int64(30 * time.Minute),
+		Enabled:                   true,
+		EphemeralNodeEvictDelayNs: int64(72 * time.Hour),
+		CreatedAtNs:               now,
+		UpdatedAtNs:               now,
+	}); err != nil {
+		t.Fatalf("UpsertSubscription: %v", err)
+	}
+	sub := subscription.NewSubscription(subID, "persist-sub", "https://example.com/sub", true, false)
+	subMgr.Register(sub)
+
+	keepRaw := `{"type":"shadowsocks","tag":"keep-node","server":"1.1.1.1","server_port":443}`
+	delRaw := `{"type":"shadowsocks","tag":"del-node","server":"2.2.2.2","server_port":443}`
+	keepHash := node.HashFromRawOptions([]byte(keepRaw))
+	delHash := node.HashFromRawOptions([]byte(delRaw))
+	feed := []byte(`{"outbounds":[` + keepRaw + `,` + delRaw + `]}`)
+
+	sched := topology.NewSubscriptionScheduler(topology.SchedulerConfig{
+		SubManager: subMgr,
+		Pool:       pool,
+		Fetcher: func(string) ([]byte, error) {
+			return feed, nil
+		},
+	})
+	readers := state.CacheReaders{
+		ReadNodeStatic: func(hash string) *model.NodeStatic {
+			h, err := node.ParseHex(hash)
+			if err != nil {
+				return nil
+			}
+			entry, ok := pool.GetEntry(h)
+			if !ok {
+				return nil
+			}
+			return &model.NodeStatic{
+				Hash:        hash,
+				RawOptions:  append(json.RawMessage(nil), entry.RawOptions...),
+				CreatedAtNs: entry.CreatedAt.UnixNano(),
+			}
+		},
+		ReadNodeDynamic: func(hash string) *model.NodeDynamic {
+			h, err := node.ParseHex(hash)
+			if err != nil {
+				return nil
+			}
+			return pool.SnapshotNodeDynamic(h)
+		},
+		ReadNodeLatency: func(state.NodeLatencyDirtyKey) *model.NodeLatency { return nil },
+		ReadLease:       func(state.LeaseDirtyKey) *model.Lease { return nil },
+		ReadSubscriptionNode: func(key state.SubscriptionNodeDirtyKey) *model.SubscriptionNode {
+			h, err := node.ParseHex(key.NodeHash)
+			if err != nil {
+				return nil
+			}
+			target := subMgr.Lookup(key.SubscriptionID)
+			if target == nil {
+				return nil
+			}
+			managed, ok := target.ManagedNodes().LoadNode(h)
+			if !ok {
+				return nil
+			}
+			return &model.SubscriptionNode{
+				SubscriptionID: key.SubscriptionID,
+				NodeHash:       key.NodeHash,
+				Tags:           append([]string(nil), managed.Tags...),
+				Evicted:        managed.Evicted,
+			}
+		},
+	}
+
+	sched.UpdateSubscription(sub)
+	if err := engine.FlushDirtySets(readers); err != nil {
+		t.Fatalf("first FlushDirtySets: %v", err)
+	}
+	statics, err := engine.LoadAllNodesStatic()
+	if err != nil {
+		t.Fatalf("LoadAllNodesStatic: %v", err)
+	}
+	if len(statics) != 2 {
+		t.Fatalf("initial nodes_static len = %d, want 2", len(statics))
+	}
+	subNodes, err := engine.LoadAllSubscriptionNodes()
+	if err != nil {
+		t.Fatalf("LoadAllSubscriptionNodes: %v", err)
+	}
+	if len(subNodes) != 2 {
+		t.Fatalf("initial subscription_nodes len = %d, want 2", len(subNodes))
+	}
+	for _, sn := range subNodes {
+		if sn.Evicted {
+			t.Fatalf("initial subscription_node %s should have Evicted=false", sn.NodeHash)
+		}
+	}
+
+	cp := &ControlPlaneService{
+		Engine: engine,
+		Pool:   pool,
+		SubMgr: subMgr,
+	}
+	if err := cp.DeleteNode(delHash.Hex()); err != nil {
+		t.Fatalf("DeleteNode: %v", err)
+	}
+	if err := engine.FlushDirtySets(readers); err != nil {
+		t.Fatalf("second FlushDirtySets: %v", err)
+	}
+
+	statics, err = engine.LoadAllNodesStatic()
+	if err != nil {
+		t.Fatalf("LoadAllNodesStatic after delete: %v", err)
+	}
+	if len(statics) != 1 || statics[0].Hash != keepHash.Hex() {
+		t.Fatalf("nodes_static after delete = %+v, want only %s", statics, keepHash.Hex())
+	}
+
+	subNodes, err = engine.LoadAllSubscriptionNodes()
+	if err != nil {
+		t.Fatalf("LoadAllSubscriptionNodes after delete: %v", err)
+	}
+	if len(subNodes) != 2 {
+		t.Fatalf("subscription_nodes after delete len = %d, want 2", len(subNodes))
+	}
+	evictedByHash := make(map[string]bool, len(subNodes))
+	for _, sn := range subNodes {
+		evictedByHash[sn.NodeHash] = sn.Evicted
+	}
+	if !evictedByHash[delHash.Hex()] {
+		t.Fatalf("deleted node %s should persist with Evicted=true", delHash.Hex())
+	}
+	if evictedByHash[keepHash.Hex()] {
+		t.Fatalf("kept node %s should persist with Evicted=false", keepHash.Hex())
+	}
+
+	// Subsequent refresh with identical feed must not re-add the deleted node.
+	sched.UpdateSubscription(sub)
+	if _, ok := pool.GetEntry(delHash); ok {
+		t.Fatal("deleted node should not be re-added to pool after refresh")
+	}
+	managed, ok := sub.ManagedNodes().LoadNode(delHash)
+	if !ok || !managed.Evicted {
+		t.Fatalf("deleted node should keep Evicted=true after refresh, got ok=%v managed=%+v", ok, managed)
+	}
+	if _, ok := pool.GetEntry(keepHash); !ok {
+		t.Fatal("kept node should still exist in pool after refresh")
 	}
 }

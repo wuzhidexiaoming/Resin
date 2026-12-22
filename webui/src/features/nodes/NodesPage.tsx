@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { AlertTriangle, ArrowRight, Check, Copy, Eraser, Globe, Plus, RefreshCw, ShieldCheck, Sparkles, Square, X, Zap } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { AlertTriangle, ArrowRight, Check, Copy, Eraser, Globe, Plus, RefreshCw, ShieldCheck, Sparkles, Square, Trash2, X, Zap } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -9,13 +9,14 @@ import { DataTable } from "../../components/ui/DataTable";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { OffsetPagination } from "../../components/ui/OffsetPagination";
-import { Drawer } from "../../components/ui/OverlayDialog";
+import { Drawer, Modal } from "../../components/ui/OverlayDialog";
 import { SearchableSelect, type SearchableSelectOption } from "../../components/ui/SearchableSelect";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { ToastContainer } from "../../components/ui/Toast";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
+import { ApiError } from "../../lib/api-client";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { readPageSize, savePageSize } from "../../lib/page-size";
 import { formatDateTime, formatRelativeTime } from "../../lib/time";
@@ -42,7 +43,7 @@ import type { Platform } from "../platforms/types";
 import { listSubscriptions } from "../subscriptions/api";
 import type { Subscription } from "../subscriptions/types";
 import { getEnvConfig } from "../systemConfig/api";
-import { getNode, listNodes, probeEgress, probeIPQuality, probeLatency } from "./api";
+import { deleteNode, getNode, listNodes, probeEgress, probeIPQuality, probeLatency } from "./api";
 import {
   IP_QUALITY_BATCH_CONCURRENCY,
   collectRiskFlagDisplays,
@@ -349,6 +350,7 @@ type NodesTableMeta = {
   copiedPlatformId: string | null;
   revealedPlatformIds: Set<string>;
   isProbePending: (hash: string, action: ProbeAction) => boolean;
+  isDeletingNode: (hash: string) => boolean;
   changeSort: (target: NodeSortBy) => void;
   toggleSelectAllOnPage: (checked: boolean) => void;
   toggleSelectNode: (hash: string, checked: boolean) => void;
@@ -358,6 +360,7 @@ type NodesTableMeta = {
   runProbeEgress: (hash: string) => Promise<void>;
   runProbeLatency: (hash: string) => Promise<void>;
   runProbeIPQuality: (hash: string, force?: boolean) => Promise<void>;
+  requestDeleteNode: (node: NodeSummary) => void;
 };
 
 const nodeColumnHelper = createColumnHelper<NodeSummary>();
@@ -669,6 +672,7 @@ const NODE_COLUMNS = [
     cell: (info) => {
       const meta = info.table.options.meta as NodesTableMeta;
       const node = info.row.original;
+      const isDeleting = meta.isDeletingNode(node.node_hash);
       return (
         <div className="subscriptions-row-actions" onClick={(event) => event.stopPropagation()}>
           <Button
@@ -677,7 +681,7 @@ const NODE_COLUMNS = [
             title={node.ip_quality ? meta.t("重新检测 IP 质量") : meta.t("触发 IP 质量探测")}
             aria-label={node.ip_quality ? meta.t("重新检测 IP 质量") : meta.t("触发 IP 质量探测")}
             onClick={() => void meta.runProbeIPQuality(node.node_hash, Boolean(node.ip_quality))}
-            disabled={meta.isProbePending(node.node_hash, "ip_quality") || !node.has_outbound}
+            disabled={isDeleting || meta.isProbePending(node.node_hash, "ip_quality") || !node.has_outbound}
           >
             <ShieldCheck size={14} />
           </Button>
@@ -687,7 +691,7 @@ const NODE_COLUMNS = [
             title={meta.t("触发出口探测")}
             aria-label={meta.t("触发出口探测")}
             onClick={() => void meta.runProbeEgress(node.node_hash)}
-            disabled={meta.isProbePending(node.node_hash, "egress")}
+            disabled={isDeleting || meta.isProbePending(node.node_hash, "egress")}
           >
             <Globe size={14} />
           </Button>
@@ -697,9 +701,20 @@ const NODE_COLUMNS = [
             title={meta.t("触发延迟探测")}
             aria-label={meta.t("触发延迟探测")}
             onClick={() => void meta.runProbeLatency(node.node_hash)}
-            disabled={meta.isProbePending(node.node_hash, "latency")}
+            disabled={isDeleting || meta.isProbePending(node.node_hash, "latency")}
           >
             <Zap size={14} />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            title={meta.t("删除节点")}
+            aria-label={meta.t("删除节点 {{name}}", { name: firstTag(node) })}
+            onClick={() => meta.requestDeleteNode(node)}
+            disabled={meta.hasBatchProgress || isDeleting}
+            style={{ color: "var(--delete-btn-color, #c27070)" }}
+          >
+            <Trash2 size={14} aria-hidden="true" />
           </Button>
         </div>
       );
@@ -728,20 +743,24 @@ export function NodesPage() {
   const [forceQualityRetest, setForceQualityRetest] = useState(false);
   const [copyFormat, setCopyFormat] = useState<ProxyCopyFormat>(() => readStoredCopyFormat());
   const [creatingHashes, setCreatingHashes] = useState<Set<string>>(() => new Set());
+  const [deletingHashes, setDeletingHashes] = useState<Set<string>>(() => new Set());
+  const [deleteConfirm, setDeleteConfirm] = useState<{ mode: "single" | "batch"; nodes: NodeSummary[] } | null>(null);
   const [rowCreateErrors, setRowCreateErrors] = useState<Record<string, string>>({});
   const [copiedPlatformId, setCopiedPlatformId] = useState<string | null>(null);
   const [revealedPlatformIds, setRevealedPlatformIds] = useState<Set<string>>(() => new Set());
   const [batchProgress, setBatchProgress] = useState<{
-    kind: "create_platform" | "probe_ip_quality";
+    kind: "create_platform" | "probe_ip_quality" | "delete_nodes";
     done: number;
     total: number;
     stopping: boolean;
   } | null>(null);
+  const deleteConfirmTitleId = useId();
   const { toasts, showToast, dismissToast } = useToast();
   const pendingEgressHashesRef = useRef<Set<string>>(new Set());
   const pendingLatencyHashesRef = useRef<Set<string>>(new Set());
   const pendingQualityHashesRef = useRef<Set<string>>(new Set());
   const creatingHashesRef = useRef<Set<string>>(new Set());
+  const deletingHashesRef = useRef<Set<string>>(new Set());
   const batchStopRef = useRef(false);
   const batchAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -1037,6 +1056,205 @@ export function NodesPage() {
     }
     creatingHashesRef.current = next;
     setCreatingHashes(next);
+  };
+
+  const markDeleting = (hash: string, active: boolean) => {
+    const next = new Set(deletingHashesRef.current);
+    if (active) {
+      next.add(hash);
+    } else {
+      next.delete(hash);
+    }
+    deletingHashesRef.current = next;
+    setDeletingHashes(next);
+  };
+
+  const isDeletingNode = (hash: string): boolean => deletingHashes.has(hash);
+
+  const refreshAfterDelete = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["nodes"] }),
+      queryClient.invalidateQueries({ queryKey: ["platforms"] }),
+      queryClient.invalidateQueries({ queryKey: ["subscriptions"] }),
+    ]);
+  };
+
+  const removeNodeLocalState = (hashes: string[]) => {
+    if (hashes.length === 0) {
+      return;
+    }
+    const removedSet = new Set(hashes);
+    setSelectedHashes((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const hash of removedSet) {
+        if (next.delete(hash)) {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setRowCreateErrors((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const hash of removedSet) {
+        if (hash in next) {
+          delete next[hash];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    for (const hash of removedSet) {
+      queryClient.removeQueries({ queryKey: ["node", hash] });
+    }
+    if (selectedNodeHash && removedSet.has(selectedNodeHash)) {
+      setDrawerOpen(false);
+      setSelectedNodeHash("");
+    }
+  };
+
+  const requestDeleteNode = (node: NodeSummary) => {
+    if (batchProgress || deletingHashesRef.current.has(node.node_hash)) {
+      return;
+    }
+    setDeleteConfirm({ mode: "single", nodes: [node] });
+  };
+
+  const requestBatchDelete = () => {
+    if (batchProgress || selectedNodesOnPage.length === 0) {
+      return;
+    }
+    setDeleteConfirm({ mode: "batch", nodes: [...selectedNodesOnPage] });
+  };
+
+  const executeSingleDelete = async (node: NodeSummary) => {
+    if (batchProgress || deletingHashesRef.current.has(node.node_hash)) {
+      return;
+    }
+    markDeleting(node.node_hash, true);
+    try {
+      await deleteNode(node.node_hash);
+      setDeleteConfirm(null);
+      removeNodeLocalState([node.node_hash]);
+      if (nodes.length === 1 && page > 0) {
+        setPage(page - 1);
+      }
+      await refreshAfterDelete();
+      showToast("success", t("节点 {{name}} 已删除", { name: firstTag(node) }));
+    } catch (error) {
+      showToast("error", formatApiErrorMessage(error, t));
+      if (error instanceof ApiError && error.status === 404) {
+        setDeleteConfirm(null);
+        removeNodeLocalState([node.node_hash]);
+        if (nodes.length === 1 && page > 0) {
+          setPage(page - 1);
+        }
+        await refreshAfterDelete();
+      } else {
+        await queryClient.invalidateQueries({ queryKey: ["nodes"] });
+      }
+    } finally {
+      markDeleting(node.node_hash, false);
+    }
+  };
+
+  const executeBatchDelete = async (targets: NodeSummary[]) => {
+    if (batchProgress || targets.length === 0) {
+      return;
+    }
+    setDeleteConfirm(null);
+
+    const abortController = new AbortController();
+    batchAbortRef.current = abortController;
+    batchStopRef.current = false;
+    setBatchProgress({ kind: "delete_nodes", done: 0, total: targets.length, stopping: false });
+
+    const deletedHashes: string[] = [];
+    let completed = 0;
+    let deletedCount = 0;
+    let failedCount = 0;
+
+    await runConcurrentBatch(
+      targets,
+      SINGLE_NODE_BATCH_CONCURRENCY,
+      async (node) => {
+        if (batchStopRef.current) {
+          return;
+        }
+        markDeleting(node.node_hash, true);
+        try {
+          await deleteNode(node.node_hash, abortController.signal);
+          deletedHashes.push(node.node_hash);
+          deletedCount += 1;
+          completed += 1;
+          setBatchProgress((prev) => (prev ? { ...prev, done: completed } : null));
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          if (error instanceof ApiError && error.status === 404) {
+            deletedHashes.push(node.node_hash);
+            deletedCount += 1;
+          } else {
+            failedCount += 1;
+          }
+          completed += 1;
+          setBatchProgress((prev) => (prev ? { ...prev, done: completed } : null));
+        } finally {
+          markDeleting(node.node_hash, false);
+        }
+      },
+      () => batchStopRef.current
+    );
+
+    if (deletedHashes.length > 0) {
+      removeNodeLocalState(deletedHashes);
+      if (deletedHashes.length >= nodes.length && page > 0) {
+        setPage(page - 1);
+      }
+    }
+
+    const stopped = batchStopRef.current;
+    batchAbortRef.current = null;
+    batchStopRef.current = false;
+    setBatchProgress(null);
+
+    await refreshAfterDelete();
+
+    if (stopped) {
+      showToast(
+        failedCount > 0 ? "error" : "success",
+        t("批量删除已停止：已删除 {{deleted}} 个，失败 {{failed}} 个", {
+          deleted: deletedCount,
+          failed: failedCount,
+        })
+      );
+    } else if (failedCount > 0) {
+      showToast(
+        "error",
+        t("批量删除完成：已删除 {{deleted}} 个，失败 {{failed}} 个", {
+          deleted: deletedCount,
+          failed: failedCount,
+        })
+      );
+    } else {
+      showToast("success", t("已批量删除 {{deleted}} 个节点", { deleted: deletedCount }));
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirm) {
+      return;
+    }
+    if (deleteConfirm.mode === "single") {
+      const target = deleteConfirm.nodes[0];
+      if (target) {
+        await executeSingleDelete(target);
+      }
+      return;
+    }
+    await executeBatchDelete([...deleteConfirm.nodes]);
   };
 
   const appendCreatedPlatformToCache = (created: Platform) => {
@@ -1541,6 +1759,50 @@ export function NodesPage() {
     setPage(0);
   };
 
+  const deleteConfirmTarget = deleteConfirm?.mode === "single" ? (deleteConfirm.nodes[0] ?? null) : null;
+  const isSingleConfirmDeleting = Boolean(
+    deleteConfirmTarget && deletingHashes.has(deleteConfirmTarget.node_hash)
+  );
+  const deleteConfirmDetails = useMemo(() => {
+    if (!deleteConfirm) {
+      return {
+        multiSubNodeCount: 0,
+        singleNodeSubCount: 0,
+        boundPlatformNames: [] as string[],
+        boundPlatformCount: 0,
+      };
+    }
+    let multiSubNodeCount = 0;
+    let singleNodeSubCount = 0;
+    const boundPlatformsById = new Map<string, string>();
+    for (const node of deleteConfirm.nodes) {
+      const subCount = new Set(node.tags.map((tag) => tag.subscription_id)).size;
+      if (deleteConfirm.mode === "single") {
+        singleNodeSubCount = subCount;
+      }
+      if (subCount > 1) {
+        multiSubNodeCount += 1;
+      }
+      for (const plat of singleNodeIndex.byNodeHash.get(node.node_hash) ?? []) {
+        if (!boundPlatformsById.has(plat.id)) {
+          boundPlatformsById.set(plat.id, plat.name);
+        }
+      }
+    }
+    const allNames = Array.from(boundPlatformsById.values());
+    return {
+      multiSubNodeCount,
+      singleNodeSubCount,
+      boundPlatformNames: allNames.slice(0, 3),
+      boundPlatformCount: allNames.length,
+    };
+  }, [deleteConfirm, singleNodeIndex]);
+  const boundPlatformNameSeparator = locale === "en-US" ? ", " : "、";
+  const formattedBoundPlatformNames =
+    deleteConfirmDetails.boundPlatformCount > 3
+      ? `${deleteConfirmDetails.boundPlatformNames.join(boundPlatformNameSeparator)}${locale === "en-US" ? ", ..." : " 等"}`
+      : deleteConfirmDetails.boundPlatformNames.join(boundPlatformNameSeparator);
+
   const tableMeta: NodesTableMeta = {
     t,
     headerCheckboxRef,
@@ -1556,6 +1818,7 @@ export function NodesPage() {
     copiedPlatformId,
     revealedPlatformIds,
     isProbePending,
+    isDeletingNode,
     changeSort,
     toggleSelectAllOnPage,
     toggleSelectNode,
@@ -1565,6 +1828,7 @@ export function NodesPage() {
     runProbeEgress,
     runProbeLatency,
     runProbeIPQuality,
+    requestDeleteNode,
   };
 
   const getHeaderAriaSort = (columnId: string): "ascending" | "descending" | undefined => {
@@ -1769,10 +2033,15 @@ export function NodesPage() {
                         done: batchProgress.done,
                         total: batchProgress.total,
                       })
-                    : t("正在创建 {{done}} / {{total}}…", {
-                        done: batchProgress.done,
-                        total: batchProgress.total,
-                      })
+                    : batchProgress.kind === "delete_nodes"
+                      ? t("正在删除 {{done}} / {{total}}…", {
+                          done: batchProgress.done,
+                          total: batchProgress.total,
+                        })
+                      : t("正在创建 {{done}} / {{total}}…", {
+                          done: batchProgress.done,
+                          total: batchProgress.total,
+                        })
                 : t("已选 {{selected}} / 当前页 {{total}} 个", {
                     selected: selectedNodesOnPage.length,
                     total: nodes.length,
@@ -1798,6 +2067,16 @@ export function NodesPage() {
               {t("批量创建专属平台")}
               {selectedCreatableNodes.length > 0 ? ` (${selectedCreatableNodes.length})` : ""}
             </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={Boolean(batchProgress) || selectedNodesOnPage.length === 0}
+              onClick={requestBatchDelete}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              {t("批量删除")}
+              {selectedNodesOnPage.length > 0 ? ` (${selectedNodesOnPage.length})` : ""}
+            </Button>
             {selectedNodesOnPage.length > 0 && !batchProgress ? (
               <Button size="sm" variant="ghost" onClick={clearSelectedNodes}>
                 {t("清空选择")}
@@ -1806,7 +2085,7 @@ export function NodesPage() {
             {batchProgress ? (
               <Button
                 size="sm"
-                variant="danger"
+                variant={batchProgress.kind === "delete_nodes" ? "secondary" : "danger"}
                 disabled={batchProgress.stopping}
                 onClick={handleStopBatch}
               >
@@ -2274,12 +2553,115 @@ export function NodesPage() {
                       {isProbePending(detailNode.node_hash, "latency") ? t("探测中...") : t("触发延迟探测")}
                     </Button>
                   </div>
+                  <div className="platform-op-item">
+                    <div className="platform-op-copy">
+                      <h5>{t("删除节点")}</h5>
+                      <p className="platform-op-hint">{t("从节点池中移除该节点并在所属订阅中标记为已驱逐，后续订阅刷新不会重新加入，操作不可撤销。")}</p>
+                    </div>
+                    <Button
+                      variant="danger"
+                      onClick={() => requestDeleteNode(detailNode)}
+                      disabled={Boolean(batchProgress) || isDeletingNode(detailNode.node_hash)}
+                    >
+                      {isDeletingNode(detailNode.node_hash) ? t("删除中...") : t("删除节点")}
+                    </Button>
+                  </div>
                 </div>
               </section>
             </div>
           </>
         ) : null}
       </Drawer>
+
+      <Modal
+        open={Boolean(deleteConfirm)}
+        onClose={() => {
+          if (!isSingleConfirmDeleting) {
+            setDeleteConfirm(null);
+          }
+        }}
+        dismissable={!isSingleConfirmDeleting}
+        ariaLabelledBy={deleteConfirmTitleId}
+        panelClassName="nodes-delete-confirm-modal"
+      >
+        {deleteConfirm ? (
+          <>
+            <div className="modal-header">
+              <h3 id={deleteConfirmTitleId}>
+                {deleteConfirm.mode === "single" ? t("确认删除节点") : t("确认批量删除节点")}
+              </h3>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={t("关闭")}
+                disabled={isSingleConfirmDeleting}
+                onClick={() => setDeleteConfirm(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </Button>
+            </div>
+            <div className="modal-body nodes-delete-confirm-body">
+              <p>
+                {deleteConfirm.mode === "single" && deleteConfirmTarget
+                  ? t("确认删除节点 {{name}}？该节点将从节点池中移除，并在所属订阅中标记为已驱逐，后续订阅刷新不会重新加入。此操作不可撤销。", {
+                      name: firstTag(deleteConfirmTarget),
+                    })
+                  : t("确认删除选中的 {{count}} 个节点？这些节点将从节点池中移除，并在所属订阅中标记为已驱逐，后续订阅刷新不会重新加入。此操作不可撤销。", {
+                      count: deleteConfirm.nodes.length,
+                    })}
+              </p>
+              {deleteConfirm.mode === "single" && deleteConfirmDetails.singleNodeSubCount > 1 ? (
+                <div className="callout callout-warning">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>
+                    {t("该节点同时属于 {{count}} 个订阅，删除后将从这些订阅中全部移除。", {
+                      count: deleteConfirmDetails.singleNodeSubCount,
+                    })}
+                  </span>
+                </div>
+              ) : null}
+              {deleteConfirm.mode === "batch" && deleteConfirmDetails.multiSubNodeCount > 0 ? (
+                <div className="callout callout-warning">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>
+                    {t("选中的节点中有 {{count}} 个同时属于多个订阅，删除后将从所有关联订阅中移除。", {
+                      count: deleteConfirmDetails.multiSubNodeCount,
+                    })}
+                  </span>
+                </div>
+              ) : null}
+              {deleteConfirmDetails.boundPlatformCount > 0 ? (
+                <div className="callout callout-warning">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>
+                    {t("注意：涉及 {{count}} 个已绑定的单节点专属平台（{{names}}），删除节点后这些平台将变为失效状态，可前往平台管理清理。", {
+                      count: deleteConfirmDetails.boundPlatformCount,
+                      names: formattedBoundPlatformNames,
+                    })}
+                  </span>
+                </div>
+              ) : null}
+              <div className="detail-actions" style={{ justifyContent: "flex-end" }}>
+                <Button
+                  variant="secondary"
+                  autoFocus
+                  disabled={isSingleConfirmDeleting}
+                  onClick={() => setDeleteConfirm(null)}
+                >
+                  {t("取消")}
+                </Button>
+                <Button
+                  variant="danger"
+                  disabled={isSingleConfirmDeleting}
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  {isSingleConfirmDeleting ? t("删除中...") : t("确认删除")}
+                </Button>
+              </div>
+            </div>
+          </>
+        ) : null}
+      </Modal>
     </section>
   );
 }

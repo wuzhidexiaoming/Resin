@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/Resinat/Resin/internal/node"
 	"github.com/Resinat/Resin/internal/probe"
 	"github.com/Resinat/Resin/internal/subscription"
+	"github.com/Resinat/Resin/internal/topology"
 )
 
 // ------------------------------------------------------------------
@@ -258,6 +260,58 @@ func (s *ControlPlaneService) GetNode(hashStr string) (*NodeSummary, error) {
 	}
 	ns := s.nodeEntryToSummary(h, entry)
 	return &ns, nil
+}
+
+// DeleteNode removes a node from the global pool by marking it evicted in all
+// referencing subscriptions so subsequent refreshes and restarts do not re-add it.
+func (s *ControlPlaneService) DeleteNode(hashStr string) error {
+	h, err := node.ParseHex(hashStr)
+	if err != nil {
+		return invalidArg("node_hash: invalid format")
+	}
+	entry, ok := s.Pool.GetEntry(h)
+	if !ok {
+		return notFound("node not found")
+	}
+
+	for pass := 0; pass < 4; pass++ {
+		subIDs := entry.SubscriptionIDs()
+		if len(subIDs) == 0 {
+			break
+		}
+		slices.Sort(subIDs)
+
+		for _, subID := range subIDs {
+			var sub *subscription.Subscription
+			if s.SubMgr != nil {
+				sub = s.SubMgr.Lookup(subID)
+			}
+			if sub == nil {
+				s.Pool.RemoveNodeFromSub(h, subID)
+				continue
+			}
+
+			evicted := false
+			sub.WithOpLock(func() {
+				lockedSub := s.SubMgr.Lookup(subID)
+				if lockedSub == nil {
+					s.Pool.RemoveNodeFromSub(h, subID)
+					return
+				}
+				evicted = topology.EvictSubscriptionNodeNoLock(lockedSub, s.Pool, h)
+			})
+			if evicted && s.Engine != nil {
+				s.Engine.MarkSubscriptionNode(subID, h.Hex())
+			}
+		}
+
+		entry, ok = s.Pool.GetEntry(h)
+		if !ok {
+			return nil
+		}
+	}
+
+	return nil
 }
 
 // ProbeEgress triggers a synchronous egress probe and returns results.

@@ -82,3 +82,44 @@ func CleanupSubscriptionNodesWithConfirmNoLock(
 
 	return len(newlyEvicted), newlyEvicted
 }
+
+// EvictSubscriptionNodeNoLock marks a single managed node as evicted in sub
+// and removes its reference from pool.
+//
+// If the hash is absent from sub's managed nodes, any stale pool reference is
+// still removed and the function returns false.
+// When the hash exists in sub's managed nodes, it returns true so callers can
+// compensate the deletion dirty-mark emitted by OnSubNodeChanged(..., false)
+// with an upsert of evicted = true.
+// Caller must hold sub.WithOpLock while invoking this function.
+func EvictSubscriptionNodeNoLock(
+	sub *subscription.Subscription,
+	pool *GlobalNodePool,
+	hash node.Hash,
+) bool {
+	if sub == nil || pool == nil {
+		return false
+	}
+
+	currentManaged := sub.ManagedNodes()
+	managed, ok := currentManaged.LoadNode(hash)
+	if !ok {
+		pool.RemoveNodeFromSub(hash, sub.ID)
+		return false
+	}
+
+	if !managed.Evicted {
+		nextManaged := subscription.NewManagedNodes()
+		currentManaged.RangeNodes(func(h node.Hash, item subscription.ManagedNode) bool {
+			if h == hash {
+				item.Evicted = true
+			}
+			nextManaged.StoreNode(h, item)
+			return true
+		})
+		sub.SwapManagedNodes(nextManaged)
+	}
+
+	pool.RemoveNodeFromSub(hash, sub.ID)
+	return true
+}

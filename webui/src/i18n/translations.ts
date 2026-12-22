@@ -999,6 +999,25 @@ Note: Once enabled, requests without authentication information are rejected ins
   "当前没有保留的节点": "No nodes were kept",
   "明细仅展示前 2000 条，上方统计数字为全量精确值。":
     "Only the first 2,000 items are shown. Counts above reflect the full result.",
+  "删除节点": "Delete Node",
+  "删除节点 {{name}}": "Delete node {{name}}",
+  "确认删除": "Confirm Delete",
+  "确认删除节点": "Confirm Node Deletion",
+  "确认批量删除节点": "Confirm Batch Node Deletion",
+  "节点 {{name}} 已删除": "Node {{name}} deleted",
+  "已批量删除 {{deleted}} 个节点": "Deleted {{deleted}} nodes",
+  "从节点池中移除该节点并在所属订阅中标记为已驱逐，后续订阅刷新不会重新加入，操作不可撤销。":
+    "Removes this node from the pool and marks it evicted in its subscriptions so future refreshes will not re-add it. This action cannot be undone.",
+  "确认删除节点 {{name}}？该节点将从节点池中移除，并在所属订阅中标记为已驱逐，后续订阅刷新不会重新加入。此操作不可撤销。":
+    "Delete node {{name}}? It will be removed from the pool and marked evicted in its subscriptions so future refreshes will not re-add it. This action cannot be undone.",
+  "确认删除选中的 {{count}} 个节点？这些节点将从节点池中移除，并在所属订阅中标记为已驱逐，后续订阅刷新不会重新加入。此操作不可撤销。":
+    "Delete the {{count}} selected nodes? They will be removed from the pool and marked evicted in their subscriptions so future refreshes will not re-add them. This action cannot be undone.",
+  "该节点同时属于 {{count}} 个订阅，删除后将从这些订阅中全部移除。":
+    "This node belongs to {{count}} subscriptions and will be removed from all of them.",
+  "选中的节点中有 {{count}} 个同时属于多个订阅，删除后将从所有关联订阅中移除。":
+    "{{count}} selected nodes belong to multiple subscriptions and will be removed from all of them.",
+  "注意：涉及 {{count}} 个已绑定的单节点专属平台（{{names}}），删除节点后这些平台将变为失效状态，可前往平台管理清理。":
+    "Warning: {{count}} bound single-node platform(s) ({{names}}) will become orphaned after deleting these nodes and can be cleaned up on the Platforms page.",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {

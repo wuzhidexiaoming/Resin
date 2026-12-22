@@ -243,6 +243,18 @@ func HandleGetNode(cp *service.ControlPlaneService) http.HandlerFunc {
 	}
 }
 
+// HandleDeleteNode returns a handler for DELETE /api/v1/nodes/{hash}.
+func HandleDeleteNode(cp *service.ControlPlaneService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		hash := PathParam(r, "hash")
+		if err := cp.DeleteNode(hash); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // HandleProbeEgress returns a handler for POST /api/v1/nodes/{hash}/actions/probe-egress.
 func HandleProbeEgress(cp *service.ControlPlaneService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

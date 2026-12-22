@@ -408,3 +408,86 @@ func TestHandleProbeIPQuality_AndFiltersSorting(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleDeleteNode_E2E(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+
+	createRec := doJSONRequest(t, srv, http.MethodPost, "/api/v1/subscriptions", map[string]any{
+		"name": "sub-delete-node-e2e",
+		"url":  "https://example.com/sub",
+	}, true)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create subscription status: got %d, want %d, body=%s", createRec.Code, http.StatusCreated, createRec.Body.String())
+	}
+	subID, _ := decodeJSONMap(t, createRec)["id"].(string)
+	if subID == "" {
+		t.Fatalf("create subscription missing id: body=%s", createRec.Body.String())
+	}
+	sub := cp.SubMgr.Lookup(subID)
+	if sub == nil {
+		t.Fatalf("subscription %s not found in manager", subID)
+	}
+
+	raw1 := `{"type":"ss","server":"1.1.1.1","port":443}`
+	raw2 := `{"type":"ss","server":"2.2.2.2","port":443}`
+	hash1 := node.HashFromRawOptions([]byte(raw1))
+	hash2 := node.HashFromRawOptions([]byte(raw2))
+	addNodeForNodeListTestWithTag(t, cp, sub, raw1, "198.51.100.1", "node-1")
+	addNodeForNodeListTestWithTag(t, cp, sub, raw2, "198.51.100.2", "node-2")
+
+	// Invalid hex hash -> 400 INVALID_ARGUMENT
+	rec := doJSONRequest(t, srv, http.MethodDelete, "/api/v1/nodes/not-hex", nil, true)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid hash delete status: got %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec, "INVALID_ARGUMENT")
+
+	// Missing node -> 404 NOT_FOUND
+	rec = doJSONRequest(t, srv, http.MethodDelete, "/api/v1/nodes/00000000000000000000000000000000", nil, true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing node delete status: got %d, want %d, body=%s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+	assertErrorCode(t, rec, "NOT_FOUND")
+
+	// Delete node 1 -> 204 No Content
+	rec = doJSONRequest(t, srv, http.MethodDelete, "/api/v1/nodes/"+hash1.Hex(), nil, true)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete node 1 status: got %d, want %d, body=%s", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+
+	// GET deleted node -> 404
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes/"+hash1.Hex(), nil, true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("get deleted node status: got %d, want %d, body=%s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+
+	// List nodes by subscription -> only node 2 remains
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes?subscription_id="+subID, nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list nodes status: got %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	nodesBody := decodeJSONMap(t, rec)
+	if got := nodesBody["total"]; got != float64(1) {
+		t.Fatalf("remaining node total: got %v, want 1", got)
+	}
+	items := nodesBody["items"].([]any)
+	if got := items[0].(map[string]any)["node_hash"].(string); got != hash2.Hex() {
+		t.Fatalf("remaining node hash: got %q, want %q", got, hash2.Hex())
+	}
+
+	// Subscription node_count updated to 1
+	rec = doJSONRequest(t, srv, http.MethodGet, "/api/v1/subscriptions/"+subID, nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get subscription status: got %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if got := decodeJSONMap(t, rec)["node_count"]; got != float64(1) {
+		t.Fatalf("subscription node_count: got %v, want 1", got)
+	}
+
+	// Repeat delete -> 404 NOT_FOUND
+	rec = doJSONRequest(t, srv, http.MethodDelete, "/api/v1/nodes/"+hash1.Hex(), nil, true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("repeat delete node 1 status: got %d, want %d, body=%s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+	assertErrorCode(t, rec, "NOT_FOUND")
+}
